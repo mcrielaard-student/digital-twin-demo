@@ -6,6 +6,7 @@
 #  https://gitlab.com/csb.ethz/t1d-exercise-model/-/blob/main/LICENSE
 # **********************************************************************************************************************
 
+from pathlib import Path
 import functions.compute_Ra as ra
 import functions.compute_ub as basal
 import functions.bolus_calc as bolus
@@ -13,6 +14,7 @@ import pandas as pd
 import numpy as np
 from scipy.integrate import odeint
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 def PA_glc_model(y, t, params, params_ins, basal_values, weight, AC, Ra, u=None, ub=None, Idata=None):
     """ ODE model of glucose-insulin system including meals, insulin injections and PA.
@@ -174,7 +176,7 @@ def compute_glucose_data(params, basal_values, weight, AC, meal, u=None, ub=None
     Ra = ra.compute_Ra(len(AC), D, t_meal, params_meal['f'], params_meal['tau_m'])
 
     # load insulin parameters
-    params_ins = pd.read_csv('parameters/params_insulin.csv', header=None,
+    params_ins = pd.read_csv(str(PROJECT_ROOT) + '/parameters/parameters_insulin.csv', header=None,
                              dtype={0: str}, delimiter=';').set_index(0).squeeze().to_dict()
 
     # define y0
@@ -283,7 +285,7 @@ def compute_glucose_simulation(params, basal_values, weight, AC, meal, u, ub=Non
     Ra = ra.compute_Ra(len(AC), D, t_meal, params_meal['f'], params_meal['tau_m'])
 
     # load insulin parameters
-    params_ins = pd.read_csv('parameters/params_insulin.csv', header=None,
+    params_ins = pd.read_csv('/parameters/parameters_insulin.csv', header=None,
                              dtype={0: str}, delimiter=';').set_index(0).squeeze().to_dict()
 
     # compute basal insulin infusion rate if not given
@@ -355,7 +357,7 @@ def compute_glucose_replay(params, basal_values, weight, AC, meal, u, ub, G0=Non
         Q0 = G0 * params['Vg']
 
     # load insulin parameters
-    params_ins = pd.read_csv('parameters/params_insulin.csv', header=None,
+    params_ins = pd.read_csv(str(PROJECT_ROOT) + '/parameters/parameters_insulin.csv', header=None,
                              dtype={0: str}, delimiter=';').set_index(0).squeeze().to_dict()
 
     # define y0
