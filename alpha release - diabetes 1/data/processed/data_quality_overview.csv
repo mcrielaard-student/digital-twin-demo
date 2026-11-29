@@ -1,0 +1,8 @@
+Dataset,Rows,Columns,Missing cells,Exact duplicates
+Glucose,356146,3,0,15659
+Activity,228681,14,0,8986
+Basal,20407,6,40814,3
+Bolus,5660,3,192,0
+Carbs,4351,8,1290,0
+BMI,16,4,0,0
+Metadata,17,8,1,0
