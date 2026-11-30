@@ -249,8 +249,7 @@ def meal_table(result, day, patient):
     return pd.DataFrame(rows)
 
 def save_meal_parameters(new_rows, patient, day_number):
-    path = str(parameter_dir) + '/meal_parameters/meal_parameters_patient' + str(patient) + '.csv'
-    path = Path(path)
+    path = Path(str(parameter_dir) + '/meal_parameters/meal_parameters_patient' + str(patient) + '.csv')
     if path.exists():
         out = pd.read_csv(path, sep=';')
         out = out[out['day'] != day_number]          # rows of the same day are replaced
@@ -293,12 +292,9 @@ def make_day_figure(patient, day, G_before, G_fit, rmse_before, rmse_fit):
 
 # ___________________________________________________________________________________________________________________________________________
 def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=False):
-    params_path = str(parameter_dir) + '/parameters_patient' + str(patient) + '.csv'
-    params_path = Path(params_path)
-    parameters_standard = str(parameter_dir) + '/parameters_standard.csv'
-    parameters_standard = Path(parameters_standard)
-    parameters_insulin = str(parameter_dir) + '/parameters_insulin.csv'
-    parameters_insulin = Path(parameters_insulin)
+    params_path = Path(str(parameter_dir) + '/parameters_patient' + str(patient) + '.csv')
+    parameters_standard = Path(str(parameter_dir) + '/parameters_standard.csv')
+    parameters_insulin = Path(str(parameter_dir) + '/parameters_insulin.csv')
 
     if not params_path.exists():
         raise FileNotFoundError(f'{params_path} not found. It should be a copy of the standard parameter file '
