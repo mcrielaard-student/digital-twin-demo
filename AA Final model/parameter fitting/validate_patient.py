@@ -26,7 +26,7 @@ Usage:
     python validate_patient.py                  # validate on all days not yet used for fitting
     python validate_patient.py --days 1 2 etc.  # validate on specific days (days already used are in-sample!)
     python validate_patient.py --plot           # show a figure per day at the end
-    python validate_patient.py --samples 100    # more samples for the prediction band (slower)
+    python validate_patient.py --samples 200    # more samples for the prediction band (slower)
 """
 
 import argparse

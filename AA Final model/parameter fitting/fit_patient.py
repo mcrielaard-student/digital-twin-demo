@@ -1,8 +1,8 @@
 """
-Personalize the Deichmann T1D exercise model with lmfit, following the protocol of the paper:
+Personalize the Deichmann T1D exercise model with lmfit:
 
 Input:   
-Per day and patient, three CSV files are expected in data_patients:
+Per day and patient, three CSV files are expected for a patient:
     data_patient<N>_day<M>.csv   columns: time [min], Glc [mg/dl]
     input_patient<N>_day<M>.csv  columns: time, u [muU/min], ub [muU/min], AC [counts/min], PA, meal [mg/min]
     parameters_patient<N>.csv   columns: parameter, value
@@ -10,8 +10,8 @@ Per day and patient, three CSV files are expected in data_patients:
 Usage:
     python fit_patient.py                       # fit all days that have not been processed yet
     python fit_patient.py --days 1 2 etc.       # fit specific days (days already included are skipped)
-    python fit_patient.py --plot                # collect a figure per day and show them all at the end
     python fit_patient.py --force --days 2      # refit a day that was already included (counts again!)
+    python fit_patient.py --plot                # collect a figure per day and show them all at the end
     python fit_patient.py --verbose             # print the full lmfit report for every day
 
 Output:
