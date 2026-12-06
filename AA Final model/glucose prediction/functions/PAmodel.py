@@ -285,8 +285,9 @@ def compute_glucose_simulation(params, basal_values, weight, AC, meal, u, ub=Non
     Ra = ra.compute_Ra(len(AC), D, t_meal, params_meal['f'], params_meal['tau_m'])
 
     # load insulin parameters
-    params_ins = pd.read_csv('/parameters/parameters_insulin.csv', header=None,
-                             dtype={0: str}, delimiter=';').set_index(0).squeeze().to_dict()
+    params_ins = pd.read_csv(str(PROJECT_ROOT) + '/parameters/parameters_insulin.csv',
+                            header=None, dtype={0: str},
+                            delimiter=';').set_index(0).squeeze().to_dict()
 
     # compute basal insulin infusion rate if not given
     if ub is None:

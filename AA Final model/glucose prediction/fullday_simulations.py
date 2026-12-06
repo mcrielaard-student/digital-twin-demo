@@ -33,12 +33,42 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 
- 
-''' Define basal values '''
+''' Define project paths '''
 
-Gb = 120                                    # basal glucose level [mg/dl]
-Ib = 12                                     # basal insulin level [muU/ml]
-weight = 70                                 # weight [kg]
+BASE_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = BASE_DIR.parent
+PARAMETER_DIR = PROJECT_DIR / "parameters"
+
+
+''' Load personalized patient parameters '''
+
+PATIENT = 2301
+
+patient_params = pd.read_csv(
+    PARAMETER_DIR / f"parameters_patient{PATIENT}.csv",
+    sep=";",
+    header=None,
+    names=["parameter", "value"]
+)
+
+patient_params = patient_params.set_index("parameter")["value"].astype(float).to_dict()
+
+# Personalized basal values
+Gb = patient_params["Gb"]                  # basal glucose [mg/dl]
+Ib = patient_params["Ib"]                  # basal insulin [muU/ml]
+weight = patient_params["w"]               # weight [kg]
+
+# Load all model parameters
+params = patient_params.copy()
+
+''' Check loaded parameters '''
+
+print("Patient:", PATIENT)
+print("Gb:", Gb)
+print("Ib:", Ib)
+print("Weight:", weight)
+print("p1:", params["p1"])
+print("p3:", params["p3"])
  
 
 ''' Define scenarios '''
@@ -51,13 +81,6 @@ t_meal = [60, 420, 780]                     # timing of meals [min]
 D = [4e4, 6e4, 5e4]                         # CHO amount [mg]
 
  
-''' Parameters '''
-
-BASE_DIR = Path(__file__).parent
-params = pd.read_csv(BASE_DIR / 'parameters' / 'params_standard.csv', header=None,
-                     dtype={0: str}, delimiter=';').set_index(0).squeeze().to_dict()
-
-
 ''' Define model input '''
 
 t_sim = 1441                                # simulation duration [min]
