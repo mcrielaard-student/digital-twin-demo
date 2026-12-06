@@ -11,7 +11,6 @@ Usage:
     python fit_patient.py                       # fit all days that have not been processed yet
     python fit_patient.py --days 1 2 etc.       # fit specific days (days already included are skipped)
     python fit_patient.py --plot                # collect a figure per day and show them all at the end
-    python fit_patient.py --patient 2301        # other patient
     python fit_patient.py --force --days 2      # refit a day that was already included (counts again!)
     python fit_patient.py --verbose             # print the full lmfit report for every day
 
@@ -81,7 +80,7 @@ def write_store(store, path):
     out.to_csv(path, sep=';', header=False, index=False)
 
 def update_store(store, fitted, day_number):
-    """ Combine the stored values with this day's fit (running average), then update the counter. """
+    # Combine the stored values with this day's fit (running average), then update the counter.
     n = int(round(get_value(store, 'fit_counter', 0)))
     w = max(1.0 / (n + 1), W_MIN)
     for name in ('p1', 'p3'):                       # positive and varying by factors: average in log space
@@ -93,8 +92,8 @@ def update_store(store, fitted, day_number):
 
 # Data handling
 def available_days(patient):
-    """ Day numbers for which both a data and an input file exist, sorted. """
-    folder = data_dir
+    # Day numbers for which both a data and an input file exist, sorted.
+    folder = Path(data_dir)
     days = []
     for f in folder.glob(f'data_patient{patient}_day*.csv'):
         d = int(f.stem.rsplit('day', 1)[1])
@@ -368,7 +367,6 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
-    ap.add_argument('--patient', type=int, default=PATIENT, help='patient number')
     ap.add_argument('--days', type=int, nargs='+', default=None, help='day numbers (default: all new days)')
     ap.add_argument('--plot', action='store_true', help='show a figure per day after all fits are done')
     ap.add_argument('--force', action='store_true', help='refit days that were already included')
