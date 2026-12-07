@@ -1,0 +1,70 @@
+#imports
+from pathlib import Path
+import pandas as pd
+import requests
+
+MGDL_PER_MMOL = 18.0            #constant
+DATE_FMT = "%d/%m/%Y %H:%M"     #data format
+
+
+def fetch_nightscout_glucose(
+    nightscout_url: str,
+    count: int = 288,
+    timezone_name: str = "Europe/Amsterdam",
+) -> pd.DataFrame:
+    """Fetch CGM SGV entries from Nightscout formatted as bg_ts and value (mmol/L)."""
+    endpoint = f"{nightscout_url.rstrip('/')}/api/v1/entries.json"
+    response = requests.get(
+        endpoint,
+        params={"count": count, "find[type]": "sgv"},
+        timeout=10,
+    )
+    response.raise_for_status()
+
+    rows = []
+    for entry in response.json():           #parse entries, convert glucose units to mmol/L, and localize timestamps
+        sgv = entry.get("sgv")
+        date_str = entry.get("dateString")
+        if sgv is None or date_str is None:
+            continue
+
+        try:
+            #Convert sgv from mg/dL to mmol/L, this is converted back to mg/dL later in the preprocessing
+            value_mmol = float(sgv) / MGDL_PER_MMOL
+        except (TypeError, ValueError):
+            continue
+
+        #Convert timestamp to target local timezone and drop timezone awareness
+        ts = (
+            pd.to_datetime(date_str, utc=True)
+            .tz_convert(timezone_name)
+            .tz_localize(None)
+        )
+        rows.append({"_ts": ts, "value": round(value_mmol, 2)})
+
+    if not rows:
+        return pd.DataFrame(columns=["bg_ts", "value"])
+
+    df = pd.DataFrame(rows).sort_values("_ts").reset_index(drop=True)
+    #Format timestamps as DD/MM/YYYY HH:MM to match the expected input format
+    df["bg_ts"] = df["_ts"].dt.strftime(DATE_FMT)
+    return df[["bg_ts", "value"]]
+
+
+def save_nightscout_glucose_csv(
+    nightscout_url: str,
+    output_csv: Path,
+    count: int = 288,
+    timezone_name: str = "Europe/Amsterdam",
+) -> pd.DataFrame:
+    """Fetch Nightscout CGM data and write it to a CSV file matching bg_ts,value."""
+    df = fetch_nightscout_glucose(
+        nightscout_url=nightscout_url,
+        count=count,
+        timezone_name=timezone_name,
+    )
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    #Save CSV without row indices and return the resulting DataFrame
+    df.to_csv(output_csv, index=False)
+    return df

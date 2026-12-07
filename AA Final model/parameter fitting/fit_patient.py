@@ -1,22 +1,22 @@
 """
-Personalize the Deichmann T1D exercise model with lmfit, following the protocol of the paper:
+Personalize the Deichmann T1D exercise model with lmfit:
 
 Input:   
-Per day and patient, three CSV files are expected in data_patients:
+Per day and patient, three CSV files are expected for a patient:
     data_patient<N>_day<M>.csv   columns: time [min], Glc [mg/dl]
     input_patient<N>_day<M>.csv  columns: time, u [muU/min], ub [muU/min], AC [counts/min], PA, meal [mg/min]
-    info_patient<N>_day<M>.csv   columns: w [kg], Gb [mg/dl], Ib [muU/ml], G0 [mg/dl]
+    parameters_patient<N>.csv   columns: parameter, value
 
 Usage:
-    python fit_patient.py                  # one shared f and tau_m per day; p1 and p3 fixed on day 2
-    python fit_patient.py --per-meal       # f and tau_m estimated for every meal
-    python fit_patient.py --free-day2      # additionally fit day 2 with p1 and p3 free (best-case reference)
+    python fit_patient.py                       # fit all days that have not been processed yet
+    python fit_patient.py --days 1 2 etc.       # fit specific days (days already included are skipped)
+    python fit_patient.py --force --days 2      # refit a day that was already included (counts again!)
+    python fit_patient.py --plot                # collect a figure per day and show them all at the end
+    python fit_patient.py --verbose             # print the full lmfit report for every day
 
 Output:
-For now an output file in the same format as params_standard.csv is outputted with only p1 and p3 changed (day 1 fit):
-    fitted_params_patient<N>.csv    columns: Parameter name, Parameter value
-"""
 
+"""
 import argparse
 import os
 import sys
@@ -26,17 +26,18 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from lmfit import Parameters, minimize, fit_report
 
-import functions.PAmodel as GIM
-
-# Settings
-PATIENT = 2301                                      # patient
-DAY = 1,                                            # fit day(s)
-
 # Project root
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+# Settings
+PATIENT = 2301
+
 data_dir = str(PROJECT_ROOT) +'/data/processed/data_patients/patient' + str(PATIENT)
 parameter_dir = str(PROJECT_ROOT) +'/parameters'
+model_dir = str(PROJECT_ROOT) + '/glucose prediction'
+
+sys.path.insert(0, model_dir)
+import functions.PAmodel as GIM
 
 # Time windows [min] that are left out of the fit (e.g. unexplained glucose excursions), per day.
 EXCLUDE = {}
@@ -79,7 +80,7 @@ def write_store(store, path):
     out.to_csv(path, sep=';', header=False, index=False)
 
 def update_store(store, fitted, day_number):
-    """ Combine the stored values with this day's fit (running average), then update the counter. """
+    # Combine the stored values with this day's fit (running average), then update the counter.
     n = int(round(get_value(store, 'fit_counter', 0)))
     w = max(1.0 / (n + 1), W_MIN)
     for name in ('p1', 'p3'):                       # positive and varying by factors: average in log space
@@ -91,8 +92,8 @@ def update_store(store, fitted, day_number):
 
 # Data handling
 def available_days(patient):
-    """ Day numbers for which both a data and an input file exist, sorted. """
-    folder = data_dir
+    # Day numbers for which both a data and an input file exist, sorted.
+    folder = Path(data_dir)
     days = []
     for f in folder.glob(f'data_patient{patient}_day*.csv'):
         d = int(f.stem.rsplit('day', 1)[1])
@@ -105,7 +106,7 @@ def Ib_from_ub(ub, weight, params_ins):
     k2, k3, k4, Vi = (params_ins[k] for k in ('k2', 'k3', 'k4', 'Vi'))
     return ub * k2 / ((k2 + k3) * k4 * Vi * weight)
 
-def load_day(patient, day, params_ins):
+def load_day(patient, day, weight, Ib_file, params_ins):
     # Load glucose data, model inputs and patient parameters of a single day into a dictionary
     data = pd.read_csv(str(data_dir) + '/data_patient' + str(patient) + '_day' + str(day) + '.csv')
     input = pd.read_csv(str(data_dir) + '/input_patient' + str(patient) + '_day' + str(day) + '.csv')
@@ -118,10 +119,13 @@ def load_day(patient, day, params_ins):
     for start, end in EXCLUDE.get(day, []):
         mask &= ~((t_all >= start) & (t_all < end)) # Exclusion of outliers
 
-    weight = float(params['w'])
-    Ib_check = Ib_from_ub(input['ub'].values[0], weight, params_ins)
-    if abs(Ib_check - params['Ib']) > 0.01 * params['Ib']:
-        print(f"WARNING day {day}: Ib in info file ({params['Ib']:.2f}) differs from Ib computed from ub ({Ib_check:.2f})")
+    ub = input['ub'].values
+    Ib = Ib_file
+    if ub[0] > 0:
+        Ib_ub = Ib_from_ub(ub[0], weight, params_ins)
+        if abs(Ib_ub - Ib_file) > 0.01 * Ib_file:
+            print(f'  Note: Ib in the parameter file is {Ib_file:.2f}, the basal rate of day {day} implies '
+                  f'{Ib_ub:.2f} muU/ml')
 
     return {
         'day': day,
@@ -136,8 +140,8 @@ def load_day(patient, day, params_ins):
         'u': input['u'].values,
         'ub': input['ub'].values,
         'weight': weight,
-        'Ib': float(params['Ib']),
-        'G0': float(params['G0']),
+        'Ib': Ib,
+        'G0': float(data['Glc'].iloc[0]),
         'n_meals': int(np.count_nonzero(input['meal'].values)),
     }
 
@@ -208,6 +212,21 @@ def warn_bounds(result, label):
             print(f'  WARNING ({label}): {name} = {p.value:.4g} is at a bound')
 
 # Parameter saving
+def save_patient_parameters(path, fitted, day_number):
+    # Update p1, p3 and Gb in the patient file with a running average, and raise fit_counter.
+    # Returns the previous counter and the new stored values.
+    store = read_store(path)
+    n = int(round(get_value(store, 'fit_counter', 0)))
+    w = max(1.0 / (n + 1), W_MIN)
+    for name in ('p1', 'p3'):                       # positive and varying by factors: average in log space
+        old = get_value(store, name)
+        set_value(store, name, np.exp((1 - w) * np.log(old) + w * np.log(fitted[name])))
+    set_value(store, 'Gb', (1 - w) * get_value(store, 'Gb') + w * fitted['Gb'])
+    set_value(store, 'fit_counter', n + 1)
+    set_value(store, 'last_day', day_number)
+    write_store(store, path)
+    return n, {name: get_value(store, name) for name in ('p1', 'p3', 'Gb')}
+
 def meal_table(result, day, patient):
     # One row per meal: fitted f and tau_m with CHO amount and timing.
     idx = np.where(day['meal'] != 0)[0]             # same order as f_1, f_2, ...
@@ -215,26 +234,31 @@ def meal_table(result, day, patient):
     for i, t in enumerate(idx, start=1):
         pf, pt = result.params[f'f_{i}'], result.params[f'tau_m_{i}']
         at_bound = any(p.value <= p.min * 1.001 or p.value >= p.max * 0.999 for p in (pf, pt))
-        rows.append({'participant': patient, 'day': day['day'], 'meal_nr': i,
-                     't_meal_min': int(t), 'CHO_g': day['meal'][t] / 1e3,
-                     'f': pf.value, 'tau_m': pt.value,
-                     'f_stderr': pf.stderr, 'tau_m_stderr': pt.stderr,
-                     'at_bound': at_bound, 'fit': FIT_LABEL})
+        rows.append({'participant': patient,
+                     'day': day['day'],
+                     'meal_nr': i,
+                     't_meal_min': int(t),
+                     'CHO_g': day['meal'][t] / 1e3,
+                     'f': pf.value,
+                     'tau_m': pt.value,
+                     'f_stderr': pf.stderr,
+                     'tau_m_stderr': pt.stderr,
+                     'at_bound': at_bound,
+                     })
     return pd.DataFrame(rows)
 
-
-def save_meal_pool(new_rows, path=MEAL_FILE):
-    # Append to the pooled meal file. Rows of the same participant/day/fit are replaced, so reruns don't duplicate.
-    if new_rows.empty:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
+def save_meal_parameters(new_rows, patient, day_number):
+    path = Path(str(parameter_dir) + '/meal_parameters/meal_parameters_patient' + str(patient) + '.csv')
     if path.exists():
-        old = pd.read_csv(path, sep=';')
-        keys = new_rows[['participant', 'day', 'fit']].drop_duplicates()
-        old = old.merge(keys, on=['participant', 'day', 'fit'], how='left', indicator=True)
-        old = old[old['_merge'] == 'left_only'].drop(columns='_merge')
-        new_rows = pd.concat([old, new_rows], ignore_index=True)
-    new_rows.to_csv(path, sep=';', index=False)
+        out = pd.read_csv(path, sep=';')
+        out = out[out['day'] != day_number]          # rows of the same day are replaced
+        if not new_rows.empty:
+            out = pd.concat([out, new_rows], ignore_index=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        out = new_rows
+        print(f'  Created {path.name}')
+    out.sort_values(['day', 'meal_nr']).to_csv(path, sep=';', index=False)
 
 # Plotting
 def exercise_periods(day):
@@ -267,20 +291,21 @@ def make_day_figure(patient, day, G_before, G_fit, rmse_before, rmse_fit):
 
 # ___________________________________________________________________________________________________________________________________________
 def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=False):
-    store_path = str(parameter_dir) + 'parameters_patient' + str(patient) + '.csv'
-    parameters_standard = str(parameter_dir) + '/parameters_standard.csv'
-    parameters_insulin = str(parameter_dir) + '/parameters_insulin.csv'
-    if not store_path.exists():
-        raise FileNotFoundError(f'{store_path} not found. It should be a copy of the standard parameter file '
+    params_path = Path(str(parameter_dir) + '/parameters_patient' + str(patient) + '.csv')
+    parameters_standard = Path(str(parameter_dir) + '/parameters_standard.csv')
+    parameters_insulin = Path(str(parameter_dir) + '/parameters_insulin.csv')
+
+    if not params_path.exists():
+        raise FileNotFoundError(f'{params_path} not found. It should be a copy of the standard parameter file '
                                 f'with the patient weight (w) filled in.')
     if not parameters_standard.exists():
-            raise FileNotFoundError(f'{parameters_standard} not found.')
+        raise FileNotFoundError(f'{parameters_standard} not found.')
     if not parameters_insulin.exists():
-        raise FileNotFoundError(f'{parameters_insulin} not found.')
+            raise FileNotFoundError(f'{parameters_insulin} not found.')
 
-    store = read_store(store_path)
-    p_std = load_params(parameters_standard)
+    params_std = load_params(parameters_standard)
     params_ins = load_params(parameters_insulin)
+    store = read_store(params_path)
     last_day = int(get_value(store, 'last_day', 0))
 
     # Decide which days to process
@@ -300,6 +325,7 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
 
     figures, summary = [], []
     for d in days:
+        store = read_store(params_path)              # re-read: the update of the previous day is in the file
         weight, Ib_file = get_value(store, 'w'), get_value(store, 'Ib')
         print(f'\n--- Day {d} ---')
         day = load_day(patient, d, weight, Ib_file, params_ins)
@@ -309,34 +335,31 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
         start = {k: base[k] for k in ('p1', 'p3', 'Gb')}                           # stored values = start values
 
         G_before, rmse_before = rmse(default_meal_values(day, start), day, base)
-        res = fit_day(day, start, p_std, base)
+        res = fit_day(day, start, params_std, base)
         if verbose:
             print(fit_report(res))
         warn_bounds(res, f'day {d}')
         fitted = res.params.valuesdict()
         G_fit, rmse_fit = rmse(fitted, day, base)
 
-        # Update and save the patient parameters after every day, then the meal parameters
-        n_before = int(round(get_value(store, 'fit_counter', 0)))
-        update_store(store, fitted, d)
-        write_store(store, store_path)
-        save_meal_pool(meal_table(res, day, patient))
+        # Save: patient parameters (running average, fit_counter + 1) and the per-meal parameters of this day
+        n_before, stored = save_patient_parameters(params_path, fitted, d)
+        save_meal_parameters(meal_table(res, day, patient), patient, d)
 
         print(f'  RMSE {rmse_before:.1f} -> {rmse_fit:.1f} mg/dl | fitted p1 {fitted["p1"]:.4g}, '
               f'p3 {fitted["p3"]:.4g}, Gb {fitted["Gb"]:.1f}')
-        print(f'  stored (fit_counter {n_before} -> {n_before + 1}): p1 {get_value(store, "p1"):.4g}, '
-              f'p3 {get_value(store, "p3"):.4g}, Gb {get_value(store, "Gb"):.1f}')
+        print(f'  stored (fit_counter {n_before} -> {n_before + 1}): p1 {stored["p1"]:.4g}, '
+              f'p3 {stored["p3"]:.4g}, Gb {stored["Gb"]:.1f}')
         summary.append({'day': d, 'RMSE before': rmse_before, 'RMSE fit': rmse_fit,
                         'p1 fit': fitted['p1'], 'p3 fit': fitted['p3'], 'Gb fit': fitted['Gb'],
-                        'p1 stored': get_value(store, 'p1'), 'p3 stored': get_value(store, 'p3'),
-                        'Gb stored': get_value(store, 'Gb')})
+                        'p1 stored': stored['p1'], 'p3 stored': stored['p3'], 'Gb stored': stored['Gb']})
         if show_plots:
             figures.append(make_day_figure(patient, day, G_before, G_fit, rmse_before, rmse_fit))
 
     print('\nSummary')
     print(pd.DataFrame(summary).to_string(index=False, float_format=lambda v: f'{v:.4g}'))
-    print(f'\nPatient parameters saved to {store_path}')
-    print(f'Meal parameters saved to {MEAL_FILE}')
+    print(f'\nPatient parameters saved to {params_path}')
+    print(f'Meal parameters saved to {'meal_parameters_patient' + str(patient) + '.csv'}')
 
     if show_plots and figures:
         plt.show()
@@ -344,7 +367,6 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
-    ap.add_argument('--patient', type=int, default=PATIENT, help='patient number')
     ap.add_argument('--days', type=int, nargs='+', default=None, help='day numbers (default: all new days)')
     ap.add_argument('--plot', action='store_true', help='show a figure per day after all fits are done')
     ap.add_argument('--force', action='store_true', help='refit days that were already included')
