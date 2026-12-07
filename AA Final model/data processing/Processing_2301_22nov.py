@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import csv
 
-patient = "2309"
+patient = "2301"
 
 # ----------------------------------------------------------------------------------------------
 # PATHS

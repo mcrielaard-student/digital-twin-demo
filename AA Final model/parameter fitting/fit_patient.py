@@ -372,4 +372,4 @@ if __name__ == '__main__':
     ap.add_argument('--force', action='store_true', help='refit days that were already included')
     ap.add_argument('--verbose', action='store_true', help='print the full lmfit report per day')
     args = ap.parse_args()
-    main(patient=args.patient, days=args.days, show_plots=args.plot, force=args.force, verbose=args.verbose)
+    main(days=args.days, show_plots=args.plot, force=args.force, verbose=args.verbose)
