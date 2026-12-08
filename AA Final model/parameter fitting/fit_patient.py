@@ -215,7 +215,8 @@ def warn_bounds(result, label):
 
 # Parameter saving
 def save_patient_parameters(path, fitted, day_number):
-    # Update p1, p3 and Gb in the patient file with a running average, and raise fit_counter.
+    # Update p1, p3 and Gb in the patient file with a running average.
+    # Update Ib directly (no weighted average).
     # Returns the previous counter and the new stored values.
     store = read_store(path)
     n = int(round(get_value(store, 'fit_counter', 0)))
@@ -336,7 +337,7 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
         print(f'  {day["n_meals"]} meals, {len(day["t_idx"])} glucose points used')
 
         base = {k: float(v) for k, v in zip(store['parameter'], store['value'])}   # all model parameters
-        start = {k: base[k] for k in ('p1', 'p3', 'Gb')}                           # stored values = start values
+        start = {k: base[k] for k in ('p1', 'p3', 'Gb', 'Ib')}                     # stored values = start values
 
         G_before, rmse_before = rmse(default_meal_values(day, start), day, base)
         res = fit_day(day, start, params_std, base)
@@ -344,20 +345,20 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
             print(fit_report(res))
         warn_bounds(res, f'day {d}')
         fitted = res.params.valuesdict()
+        fitted['Ib'] = day['Ib']
         G_fit, rmse_fit = rmse(fitted, day, base)
 
         # Save: patient parameters (running average, daily Ib, fit_counter + 1) and the per-meal parameters of this day
         n_before, stored = save_patient_parameters(params_path, fitted, d)
-        fitted['Ib'] = day['Ib']
         save_meal_parameters(meal_table(res, day, patient), patient, d)
 
         print(f'  RMSE {rmse_before:.1f} -> {rmse_fit:.1f} mg/dl | fitted p1 {fitted["p1"]:.4g}, '
               f'p3 {fitted["p3"]:.4g}, Gb {fitted["Gb"]:.1f}')
         print(f'  stored (fit_counter {n_before} -> {n_before + 1}): p1 {stored["p1"]:.4g}, '
-              f'p3 {stored["p3"]:.4g}, Gb {stored["Gb"]:.1f}')
+              f'p3 {stored["p3"]:.4g}, Gb {stored["Gb"]:.1f}, Ib {stored["Ib"]:.1f}')
         summary.append({'day': d, 'RMSE before': rmse_before, 'RMSE fit': rmse_fit,
                         'p1 fit': fitted['p1'], 'p3 fit': fitted['p3'], 'Gb fit': fitted['Gb'],
-                        'p1 stored': stored['p1'], 'p3 stored': stored['p3'], 'Gb stored': stored['Gb']})
+                        'p1 stored': stored['p1'], 'p3 stored': stored['p3'], 'Gb stored': stored['Gb'], 'Ib stored': stored['Ib']})
         if show_plots:
             figures.append(make_day_figure(patient, day, G_before, G_fit, rmse_before, rmse_fit))
 
