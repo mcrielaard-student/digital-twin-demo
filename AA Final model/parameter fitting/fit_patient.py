@@ -229,7 +229,7 @@ def save_patient_parameters(path, fitted, day_number):
     set_value(store, 'fit_counter', n + 1)
     set_value(store, 'last_day', day_number)
     write_store(store, path)
-    return n, {name: get_value(store, name) for name in ('p1', 'p3', 'Gb')}
+    return n, {name: get_value(store, name) for name in ('p1', 'p3', 'Gb', 'Ib')}
 
 def meal_table(result, day, patient):
     # One row per meal: fitted f and tau_m with CHO amount and timing.
@@ -346,8 +346,9 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
         fitted = res.params.valuesdict()
         G_fit, rmse_fit = rmse(fitted, day, base)
 
-        # Save: patient parameters (running average, fit_counter + 1) and the per-meal parameters of this day
+        # Save: patient parameters (running average, daily Ib, fit_counter + 1) and the per-meal parameters of this day
         n_before, stored = save_patient_parameters(params_path, fitted, d)
+        fitted['Ib'] = day['Ib']
         save_meal_parameters(meal_table(res, day, patient), patient, d)
 
         print(f'  RMSE {rmse_before:.1f} -> {rmse_fit:.1f} mg/dl | fitted p1 {fitted["p1"]:.4g}, '
