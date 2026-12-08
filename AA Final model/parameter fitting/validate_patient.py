@@ -46,8 +46,8 @@ N_SAMPLES = 100                     # simulations per day for the prediction ban
 MIN_POOL = 1                        # minimum number of fitted meals needed to build the band
 
 CRITERIA = {
-    "min_fits": 5,                 # minimum calibration days
-    "min_validation_days": 2,      # minimum independent days for a positive verdict
+    "min_fits": 1,                 # minimum calibration days
+    "min_validation_days": 5,      # minimum independent days for a positive verdict
     "min_skill_standard": 0.20,    # >=20% RMSE reduction vs standard model
     "min_skill_persistence": 0.00, # personalized model must beat constant-start glucose
     "max_rmse": 25.0,              # mg/dL; provisional study target

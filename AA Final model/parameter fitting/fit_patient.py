@@ -120,12 +120,14 @@ def load_day(patient, day, weight, Ib_file, params_ins):
         mask &= ~((t_all >= start) & (t_all < end)) # Exclusion of outliers
 
     ub = input['ub'].values
-    Ib = Ib_file
     if ub[0] > 0:
-        Ib_ub = Ib_from_ub(ub[0], weight, params_ins)
-        if abs(Ib_ub - Ib_file) > 0.01 * Ib_file:
-            print(f'  Note: Ib in the parameter file is {Ib_file:.2f}, the basal rate of day {day} implies '
-                  f'{Ib_ub:.2f} muU/ml')
+        Ib = Ib_from_ub(ub[0], weight, params_ins)
+    else:
+        Ib = Ib_file
+        print(
+            f"WARNING: ub[0] is zero for day {day}. "
+            f"Using stored Ib = {Ib_file:.2f} µU/ml instead."
+        )
 
     return {
         'day': day,
@@ -222,6 +224,8 @@ def save_patient_parameters(path, fitted, day_number):
         old = get_value(store, name)
         set_value(store, name, np.exp((1 - w) * np.log(old) + w * np.log(fitted[name])))
     set_value(store, 'Gb', (1 - w) * get_value(store, 'Gb') + w * fitted['Gb'])
+    if 'Ib' in fitted and np.isfinite(fitted['Ib']) and fitted['Ib'] > 0:
+        set_value(store, 'Ib', fitted['Ib'])
     set_value(store, 'fit_counter', n + 1)
     set_value(store, 'last_day', day_number)
     write_store(store, path)
