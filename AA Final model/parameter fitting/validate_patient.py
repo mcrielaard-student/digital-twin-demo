@@ -26,7 +26,7 @@ Usage:
     python validate_patient.py                  # validate on all days not yet used for fitting
     python validate_patient.py --days 1 2 etc.  # validate on specific days (days already used are in-sample!)
     python validate_patient.py --plot           # show a figure per day at the end
-    python validate_patient.py --samples 100    # more samples for the prediction band (slower)
+    python validate_patient.py --samples 200    # more samples for the prediction band (slower)
 """
 
 import argparse
@@ -46,8 +46,8 @@ N_SAMPLES = 100                     # simulations per day for the prediction ban
 MIN_POOL = 1                        # minimum number of fitted meals needed to build the band
 
 CRITERIA = {
-    "min_fits": 5,                 # minimum calibration days
-    "min_validation_days": 2,      # minimum independent days for a positive verdict
+    "min_fits": 1,                 # minimum calibration days
+    "min_validation_days": 5,      # minimum independent days for a positive verdict
     "min_skill_standard": 0.20,    # >=20% RMSE reduction vs standard model
     "min_skill_persistence": 0.00, # personalized model must beat constant-start glucose
     "max_rmse": 25.0,              # mg/dL; provisional study target
@@ -396,4 +396,4 @@ if __name__ == '__main__':
     ap.add_argument('--samples', type=int, default=N_SAMPLES, help='simulations per day for the prediction band')
     ap.add_argument('--seed', type=int, default=0, help='random seed of the prediction band')
     args = ap.parse_args()
-    main(patient=args.patient, days=args.days, show_plots=args.plot, n_samples=args.samples, seed=args.seed)
+    main(days=args.days, show_plots=args.plot, n_samples=args.samples, seed=args.seed)
