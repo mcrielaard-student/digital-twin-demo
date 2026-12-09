@@ -119,15 +119,67 @@ def simulate_all():
             for dur in duration}
  
  
+
+
 def plot_scenarios(results):
-    """One figure per duration, one line per intensity."""
+    """Plot glucose predictions with a visible hypoglycemia zone."""
+
+    HYPO = 3.9  # mmol/L
+
     for dur, curves in results.items():
-        plot.plot_simulation(list(curves.values()), labels=list(curves.keys()),
-                             colors=[plt.cm.PuBu(0.85)] + list(plt.cm.Reds(np.linspace(0.3, 0.6, 2))),
-                             pa=[pa_start, pa_start + dur])
-        plt.title(f'Running {dur} min')
-        plt.legend()
+
+        fig, ax = plt.subplots(figsize=(12, 6))
+
+        # Hypoglycemia zone
+        ax.axhspan(
+            0,
+            HYPO,
+            color="red",
+            alpha=0.15,
+            label="Hypoglycemia zone (<3.9 mmol/L)"
+        )
+
+        # Hypoglycemia threshold
+        ax.axhline(
+            HYPO,
+            color="red",
+            linestyle="--",
+            linewidth=1.5,
+            label="Hypoglycemia threshold (3.9 mmol/L)"
+        )
+
+        # Plot glucose predictions
+        for label, G in curves.items():
+            ax.plot(
+                np.arange(len(G)),
+                G / 18.0182,
+                label=label
+            )
+
+        # Running period
+        ax.axvspan(
+            pa_start,
+            pa_start + dur,
+            color="grey",
+            alpha=0.2,
+            label="Running"
+        )
+
+        ax.set_title(f"Predicted glucose during {dur} min running")
+        ax.set_xlabel("Time (minutes)")
+        ax.set_ylabel("Glucose (mmol/L)")
+
+        ax.set_ylim(0, 20)
+
+        # Remove horizontal whitespace
+        ax.margins(x=0)
+
+        ax.grid(alpha=0.3)
+        ax.legend()
+
+        plt.tight_layout()
         plt.show()
+
  
  
 if __name__ == '__main__':
