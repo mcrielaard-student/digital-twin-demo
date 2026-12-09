@@ -10,12 +10,19 @@ Output: running this script gives the results that are given in the folder 'resu
 '''
 
 
-from fullday_simulations import simulate_all, plot_scenarios, pa_start
+from fullday_simulations import (
+    simulate_all,
+    simulate_with_extra_carbs,
+    plot_scenarios,
+    pa_start,
+    intensity
+)
 
 # conversion factor: 1 mmol/L = 18.0182 mg/dl
 HYPO = 3.9 * 18.0182                   # <3.9: hypo          
 RISK_HYPO_MAX = 6.0 * 18.0182          # 3.9-6: increased hypo risk
 OK_MAX = 12.0 * 18.0182                # 6-12: ok to exercise
+MODERATE_MAX = 15.0 * 18.0182          # 12-15: moderate intensity only; >15: postpone
 MODERATE_MAX = 15.0 * 18.0182          # 12-15: moderate intensity only; >15: postpone
 POST_WINDOW = 60                       # minutes after the run we keep monitoring glucose
 

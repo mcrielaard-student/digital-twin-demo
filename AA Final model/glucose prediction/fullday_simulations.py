@@ -105,8 +105,16 @@ def simulate(duration, ac_level, extra_carbs_mg=0.0):
         m[pa_start - 10] += extra_carbs_mg
     # NOTE: if bolus_calc=True also boluses for the snack, the snack's effect is
     # underestimated. Check how PAmodel handles this.       
-    model = GIM.compute_glucose_simulation(params, [Gb, Ib], weight, AC, m, u=u,
-                                           bolus_calc=True)
+    model = GIM.compute_glucose_simulation(
+        params,
+        [Gb, Ib],
+        weight,
+        AC,
+        m,
+        u=u,
+        bolus_calc=True,
+        bolus_times=t_meal
+    )
     return np.asarray(model['G'])
  
  
@@ -118,7 +126,18 @@ def simulate_all():
     return {dur: {label: simulate(dur, ac) for label, ac in intensity.items()}
             for dur in duration}
  
- 
+def simulate_with_extra_carbs(duration, ac_level, extra_carbs_mg):
+    """
+    Simulate glucose with additional carbohydrates.
+
+    extra_carbs_mg: Additional carbohydrates in mg.
+    """
+
+    return simulate(
+        duration,
+        ac_level,
+        extra_carbs_mg=extra_carbs_mg
+    )
 
 
 def plot_scenarios(results):

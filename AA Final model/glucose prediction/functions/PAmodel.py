@@ -257,7 +257,9 @@ def compute_glucose_pred_interval(params_pred, basal_values, weight, AC, meal, u
 
 def compute_glucose_simulation(params, basal_values, weight, AC, meal, u, ub=None,
                                params_meal={'f': [1], 'tau_m': [40]},
-                               bolus_calc=False, params_bolus={'Gt': 120, 'ICR': 17, 'CF': 28}):
+                               bolus_calc=False,
+                               params_bolus={'Gt': 120, 'ICR': 17, 'CF': 28},
+                               bolus_times=None):
     """ Compute PA model output for simulation studies.
 
     :param dict params: model parameters
@@ -282,6 +284,13 @@ def compute_glucose_simulation(params, basal_values, weight, AC, meal, u, ub=Non
     # compute meal rate of appearance
     t_meal = np.where(meal != 0)[0]
     D = meal[t_meal]
+
+    # Determine which meal times should receive an insulin bolus
+    if bolus_times is None:
+        t_bolus = t_meal
+    else:
+        t_bolus = np.asarray(bolus_times)
+
     Ra = ra.compute_Ra(len(AC), D, t_meal, params_meal['f'], params_meal['tau_m'])
 
     # load insulin parameters
@@ -307,7 +316,7 @@ def compute_glucose_simulation(params, basal_values, weight, AC, meal, u, ub=Non
 
         # compute insulin bolus at meal times
         if bolus_calc:
-            if step in t_meal:
+            if step in t_bolus:
                 u_bol = bolus.bolus_calc(meal[step]*1e-3, model[step, 4]/params['Vg'], params_bolus['Gt'],
                                          params_bolus['ICR'], params_bolus['CF'])
                 u[step] += u_bol
