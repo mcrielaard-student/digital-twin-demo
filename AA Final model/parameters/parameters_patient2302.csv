@@ -1,5 +1,9 @@
 fit_counter;0
+<<<<<<<< HEAD:AA Final model/parameters/parameters_patient2302.csv
 w;61
+========
+w;64
+>>>>>>>> 6819b317f382b3f8cb34eaaa0ab02c1fc6ca3988:AA Final model/parameters/parameters_patient2301.csv
 Gb;120
 Ib;12
 p1;0.0126
