@@ -51,7 +51,7 @@ BOUNDS = {
     'f': (0.1, 3.0),                                # CHO fraction absorbed [-] (scaling factor)
     'tau_m': (10, 150),                             # time of maximum glucose appearance [min]
 }
-REL_BOUNDS_P = (0.0001, 10000.0)                    # p1, p3 allowed between 0.0001x and 10000x their standard value
+REL_BOUNDS_P = (0.1, 10.0)                    # p1, p3 allowed between 0.0001x and 10000x their standard value
 W_MIN = 0.0                                         # minimum effect a new parameter fit can have
 MAX_NFEV = 40                                       # max. number of iterations per fit (is only used in case of per-meal fits)
 
@@ -119,15 +119,10 @@ def load_day(patient, day, weight, Ib_file, params_ins):
     for start, end in EXCLUDE.get(day, []):
         mask &= ~((t_all >= start) & (t_all < end)) # Exclusion of outliers
 
-    ub = input['ub'].values
-    if ub[0] > 0:
-        Ib = Ib_from_ub(ub[0], weight, params_ins)
-    else:
-        Ib = Ib_file
-        print(
-            f"WARNING: ub[0] is zero for day {day}. "
-            f"Using stored Ib = {Ib_file:.2f} µU/ml instead."
-        )
+    ub = input['ub'].values.astype(float).copy()
+    ub_ref = float(np.median(ub[ub > 0]))      # typical basal rate of the day
+    ub[0] = ub_ref                             # the model's start state is built from ub[0]
+    Ib = Ib_from_ub(ub_ref, weight, params_ins)
 
     return {
         'day': day,

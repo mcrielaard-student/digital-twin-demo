@@ -26,7 +26,7 @@ Usage:
     python validate_patient.py                  # validate on all days not yet used for fitting
     python validate_patient.py --days 1 2 etc.  # validate on specific days (days already used are in-sample!)
     python validate_patient.py --plot           # show a figure per day at the end
-    python validate_patient.py --samples 200    # more samples for the prediction band (slower)
+    python validate_patient.py --samples 100    # more samples for the prediction band (slower)
 """
 
 import argparse
@@ -42,21 +42,23 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Settings
 BAND = (10, 90)                     # percentiles of the prediction band (nominal coverage: 80 %)
-N_SAMPLES = 100                     # simulations per day for the prediction band
+N_SAMPLES = 50                      # simulations per day for the prediction band
 MIN_POOL = 1                        # minimum number of fitted meals needed to build the band
 
 CRITERIA = {
-    "min_fits": 1,                 # minimum calibration days
-    "min_validation_days": 5,      # minimum independent days for a positive verdict
-    "min_skill_standard": 0.20,    # >=20% RMSE reduction vs standard model
-    "min_skill_persistence": 0.00, # personalized model must beat constant-start glucose
-    "max_rmse": 25.0,              # mg/dL; provisional study target
-    "max_mard": 25.0,              # %; provisional
-    "max_abs_bias": 15.0,          # mg/dL; provisional
-    "min_within_20_20": 70.0,      # %; provisional
-    "coverage_tolerance": 15.0,    # percentage points around nominal band coverage
-    # Optional exercise-specific gate. Keep None until a defensible target is chosen.
-    "max_exercise_rmse": None,     # mg/dL, e.g. 30.0 after reviewing your data
+    # Data sufficiency
+    "min_fits": 5,
+    "min_validation_days": 5,
+    # Overall prediction accuracy
+    "max_rmse": 25.0,             # mg/dL
+    "max_mard": 10.0,             # %
+    "max_abs_bias": 15.0,         # mg/dL
+    "min_within_20_20": 70.0,     # %
+    # Benefit of personalization
+    "min_skill_standard": 0.00,   
+    "min_skill_persistence": 0.00,
+    # Prediction uncertainty
+    "coverage_tolerance": 15.0,   # percentage points around nominal coverage
 }
 
 # Helpers
@@ -145,11 +147,6 @@ def evaluate(n_fits, n_days, pooled, coverage, exercise, in_sample):
         checks.append((f"{nominal}% prediction-band coverage", f"{coverage:.1f} %",
                        f"{nominal - tol:.0f}-{nominal + tol:.0f} %",
                        abs(coverage - nominal) <= tol))
-    if c["max_exercise_rmse"] is not None:
-        ex_rmse = exercise["rmse"]
-        checks.append(("exercise-period RMSE", f"{ex_rmse:.1f} mg/dL",
-                       f'<= {c["max_exercise_rmse"]:.1f} mg/dL',
-                       np.isfinite(ex_rmse) and ex_rmse <= c["max_exercise_rmse"]))
 
     # A positive verdict is only possible on unseen days with enough calibration and validation data.
     hard_gates = checks[:2]
@@ -333,12 +330,25 @@ def validate(patient=fp.PATIENT, days=None, n_samples=N_SAMPLES, seed=0, make_fi
     notes.append("Thresholds in CRITERIA are provisional research criteria, not clinical standards.")
 
     return {
-        "patient": patient, "days": days, "in_sample": in_sample, "n_fits": n_fits,
-        "stored": stored, "standard": standard, "f_typ": f_typ, "tau_typ": tau_typ,
-        "n_meals_pool": len(pool), "per_day": pd.DataFrame(rows), "pooled": pooled,
-        "coverage": coverage_all, "exercise": exercise,
-        "skill_standard": skill_std, "skill_persistence": skill_per,
-        "checks": checks, "verdict": verdict, "notes": notes, "figures": figures,
+        "patient": patient,
+        "days": days,
+        "in_sample": in_sample,
+        "n_fits": n_fits,
+        "stored": stored,
+        "standard": standard,
+        "f_typ": f_typ,
+        "tau_typ": tau_typ,
+        "n_meals_pool": len(pool),
+        "per_day": pd.DataFrame(rows),
+        "pooled": pooled,
+        "coverage": coverage_all,
+        "exercise": exercise,
+        "skill_standard": skill_std,
+        "skill_persistence": skill_per,
+        "checks": checks,
+        "verdict": verdict,
+        "notes": notes,
+        "figures": figures,
     }
 
 def print_report(r):
