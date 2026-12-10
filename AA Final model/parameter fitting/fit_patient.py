@@ -51,7 +51,7 @@ BOUNDS = {
     'f': (0.1, 3.0),                                # CHO fraction absorbed [-] (scaling factor)
     'tau_m': (10, 150),                             # time of maximum glucose appearance [min]
 }
-REL_BOUNDS_P = (0.1, 10.0)                          # p1, p3 allowed between 0.1x and 10x their standard/previous value
+REL_BOUNDS_P = (0.0001, 10000.0)                    # p1, p3 allowed between 0.0001x and 10000x their standard value
 W_MIN = 0.0                                         # minimum effect a new parameter fit can have
 MAX_NFEV = 40                                       # max. number of iterations per fit (is only used in case of per-meal fits)
 
