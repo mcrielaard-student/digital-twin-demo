@@ -113,11 +113,23 @@ def load_day(patient, day, weight, Ib_file, params_ins):
     params = pd.read_csv(str(parameter_dir) + '/parameters_patient' + str(patient) + '.csv')
     
     t_all = data['time'].round().astype(int).values
+    glucose = data['Glc'].astype(float).values
     assert t_all.max() < len(input), 'glucose data extends beyond the input vectors'
 
-    mask = np.ones(len(t_all), dtype=bool)          # Data points used for fitting
+    valid = np.isfinite(glucose)                    # missing CGM readings are NaN
+    if not valid.any():
+        raise ValueError('no valid glucose readings')
+
+    mask = valid.copy()                             # Data points used for fitting: valid and not excluded
     for start, end in EXCLUDE.get(day, []):
-        mask &= ~((t_all >= start) & (t_all < end)) # Exclusion of outliers
+        mask &= ~((t_all >= start) & (t_all < end))
+    if not mask.any():
+        raise ValueError('no glucose readings left after exclusions')
+
+    first = int(np.argmax(valid))                   # first valid reading gives the starting glucose G0
+    G0 = float(glucose[first])
+    if t_all[first] > 60:
+        print(f'  Note: first valid glucose reading of day {day} is at minute {t_all[first]}; G0 is taken from there')
 
     ub = input['ub'].values.astype(float).copy()
     ub_ref = float(np.median(ub[ub > 0]))      # typical basal rate of the day
@@ -130,7 +142,7 @@ def load_day(patient, day, weight, Ib_file, params_ins):
         't_all': t_all,
         'mask': mask,
         't_idx': t_all[mask],
-        'G_obs': data['Glc'].values[mask],
+        'G_obs': glucose[mask],
         'AC': input['AC'].values,
         'PA': input['PA'].values,
         'meal': input['meal'].values,
@@ -138,7 +150,7 @@ def load_day(patient, day, weight, Ib_file, params_ins):
         'ub': input['ub'].values,
         'weight': weight,
         'Ib': Ib,
-        'G0': float(data['Glc'].iloc[0]),
+        'G0': G0,
         'n_meals': int(np.count_nonzero(input['meal'].values)),
     }
 
@@ -328,8 +340,12 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
         store = read_store(params_path)              # re-read: the update of the previous day is in the file
         weight, Ib_file = get_value(store, 'w'), get_value(store, 'Ib')
         print(f'\n--- Day {d} ---')
-        day = load_day(patient, d, weight, Ib_file, params_ins)
-        print(f'  {day["n_meals"]} meals, {len(day["t_idx"])} glucose points used')
+        try:
+            day = load_day(patient, d, weight, Ib_file, params_ins)
+            print(f'  {day["n_meals"]} meals, {len(day["t_idx"])} glucose points used')
+        except ValueError as exc:                    # day cannot be fitted: no update, fit_counter stays the same
+            print(f'  Skipping day {d}: {exc}')
+            continue
 
         base = {k: float(v) for k, v in zip(store['parameter'], store['value'])}   # all model parameters
         start = {k: base[k] for k in ('p1', 'p3', 'Gb', 'Ib')}                     # stored values = start values
