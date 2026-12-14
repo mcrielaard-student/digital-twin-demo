@@ -1,0 +1,261 @@
+from datetime import datetime
+from pathlib import Path
+import pandas as pd
+import requests
+
+BASAL_COLUMNS = ["basal_ts", "basal_dose", "insulin_kind", "_empty1", "_empty2"]
+BOLUS_COLUMNS = ["bolus_ts", "bolus_dose"]
+
+
+def _parse_ns_ts_local(raw_ts: str, timezone_name: str) -> pd.Timestamp:
+    """Convert a Nightscout timestamp to timezone-naive local time."""
+    return (
+        pd.to_datetime(raw_ts, utc=True)
+        .tz_convert(timezone_name)
+        .tz_localize(None)
+    )
+
+
+def _fetch_profile_basal_schedule(nightscout_url: str) -> list[tuple[int, float]]:
+    """Return sorted (seconds_since_midnight, rate_u_hr) pairs from Nightscout profile."""
+    resp = requests.get(f"{nightscout_url.rstrip('/')}/api/v1/profile.json", timeout=10)
+    if not resp.ok or not resp.json():
+        return [(0, 0.0)]
+    try:
+        # Use the Default profile store when present, falling back to the first store
+        store = resp.json()[0].get("store", {})
+        profile = store.get("Default", next(iter(store.values()), {}))
+        basal_items = profile.get("basal", [])
+        schedule: list[tuple[int, float]] = []
+        for entry in basal_items:
+            raw_time = str(entry.get("time", "00:00"))
+            parts = raw_time.split(":")
+            hours = int(parts[0]) if len(parts) > 0 else 0
+            minutes = int(parts[1]) if len(parts) > 1 else 0
+            sec_of_day = hours * 3600 + minutes * 60
+            rate = float(entry.get("value", 0.0))
+            schedule.append((sec_of_day, rate))
+        schedule.sort(key=lambda x: x[0])
+        return schedule if schedule else [(0, 0.0)]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return [(0, 0.0)]
+
+
+def _profile_rate_at(schedule: list[tuple[int, float]], ts_local: pd.Timestamp) -> float:
+    """Lookup profile basal rate (U/h) active at a local timestamp."""
+    sec = ts_local.hour * 3600 + ts_local.minute * 60 + ts_local.second
+    active_rate = schedule[0][1]
+    for start_sec, rate in schedule:
+        if start_sec <= sec:
+            active_rate = rate
+        else:
+            break
+    return active_rate
+
+
+def _fetch_treatments(
+    nightscout_url: str,
+    start_ts: datetime,
+    end_ts: datetime,
+    timezone_name: str,
+) -> list[dict]:
+    """Fetch Nightscout treatments overlapping [start_ts, end_ts)."""
+    # Convert local bounds to UTC ISO strings for Nightscout query filters
+    params = {
+        "find[created_at][$gte]": pd.Timestamp(start_ts).tz_localize(timezone_name).tz_convert("UTC").isoformat(),
+        "find[created_at][$lt]": pd.Timestamp(end_ts).tz_localize(timezone_name).tz_convert("UTC").isoformat(),
+        "count": 10000,
+    }
+    resp = requests.get(f"{nightscout_url.rstrip('/')}/api/v1/treatments.json", params=params, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, list) else []
+
+
+def build_basal_export_df(
+    nightscout_url: str,
+    start_ts: datetime,
+    end_ts: datetime,
+    timezone_name: str = "Europe/Amsterdam",
+    insulin_kind: str = "R",
+    step_minutes: int = 5,
+    raw_basal_csv: Path | None = None,
+) -> pd.DataFrame:
+    """Build basal DataFrame in format: basal_ts,basal_dose,insulin_kind,,"""
+    start_local = pd.Timestamp(start_ts)
+    end_local = pd.Timestamp(end_ts)
+
+    # Optional shortcut when converting an existing raw CSV instead of querying Nightscout
+    if raw_basal_csv is not None and raw_basal_csv.exists():
+        raw = pd.read_csv(raw_basal_csv, encoding="utf-8-sig")
+        ts_col = next((c for c in ["basal_ts", "timestamp", "time", "dateString"] if c in raw.columns), None)
+        dose_col = next((c for c in ["basal_dose", "rate", "value", "basal"] if c in raw.columns), None)
+        if ts_col is None or dose_col is None:
+            raise ValueError("Raw basal CSV must contain timestamp and dose/rate columns.")
+        t = pd.to_datetime(raw[ts_col], errors="coerce")
+        dose = pd.to_numeric(raw[dose_col], errors="coerce")
+        kind_ser = raw["insulin_kind"].fillna(insulin_kind) if "insulin_kind" in raw.columns else insulin_kind
+        df = pd.DataFrame({
+            "basal_ts": t.dt.strftime("%d/%m/%Y %H:%M"),
+            "basal_dose": dose,
+            "insulin_kind": kind_ser,
+            "_empty1": "",
+            "_empty2": "",
+        }).dropna(subset=["basal_ts", "basal_dose"])
+        return df[BASAL_COLUMNS]
+
+    schedule = _fetch_profile_basal_schedule(nightscout_url)
+    treatments = _fetch_treatments(nightscout_url, start_local, end_local, timezone_name)
+
+    # Collect temporary basal intervals: (start_dt, end_dt, rate_u_hr)
+    temp_basals: list[tuple[pd.Timestamp, pd.Timestamp, float]] = []
+    for item in treatments:
+        raw_ts = item.get("created_at") or item.get("dateString")
+        dur_raw = item.get("duration")
+        if not raw_ts or dur_raw is None:
+            continue
+        try:
+            dur_min = float(dur_raw)
+            if dur_min <= 0:
+                continue
+            t0 = _parse_ns_ts_local(raw_ts, timezone_name)
+            t1 = t0 + pd.Timedelta(minutes=dur_min)
+            if item.get("absolute") is not None:
+                rate = float(item["absolute"])
+            elif item.get("percent") is not None:
+                base_r = _profile_rate_at(schedule, t0)
+                rate = base_r * (float(item["percent"]) / 100.0)
+            else:
+                continue
+            temp_basals.append((t0, t1, rate))
+        except (TypeError, ValueError):
+            continue
+
+    # Sample basal rate on a regular grid (default every 5 minutes)
+    grid = pd.date_range(start=start_local, end=end_local, freq=f"{step_minutes}min", inclusive="left")
+    rows = []
+    for ts in grid:
+        rate = _profile_rate_at(schedule, ts)
+        for t0, t1, temp_rate in temp_basals:
+            if t0 <= ts < t1:
+                rate = temp_rate
+        rows.append({
+            "basal_ts": ts.strftime("%d/%m/%Y %H:%M"),
+            "basal_dose": round(float(rate), 4),
+            "insulin_kind": insulin_kind,
+            "_empty1": "",
+            "_empty2": "",
+        })
+
+    return pd.DataFrame(rows, columns=BASAL_COLUMNS)
+
+
+def build_bolus_export_df(
+    nightscout_url: str,
+    start_ts: datetime,
+    end_ts: datetime,
+    timezone_name: str = "Europe/Amsterdam",
+    raw_bolus_csv: Path | None = None,
+) -> pd.DataFrame:
+    """Build bolus DataFrame in format: bolus_ts,bolus_dose"""
+    start_local = pd.Timestamp(start_ts)
+    end_local = pd.Timestamp(end_ts)
+
+    # Optional shortcut when converting an existing raw CSV instead of querying Nightscout
+    if raw_bolus_csv is not None and raw_bolus_csv.exists():
+        raw = pd.read_csv(raw_bolus_csv, encoding="utf-8-sig")
+        ts_col = next((c for c in ["bolus_ts", "timestamp", "time", "created_at"] if c in raw.columns), None)
+        dose_col = next((c for c in ["bolus_dose", "insulin", "dose", "amount"] if c in raw.columns), None)
+        if ts_col is None or dose_col is None:
+            raise ValueError("Raw bolus CSV must contain timestamp and dose columns.")
+        t = pd.to_datetime(raw[ts_col], errors="coerce")
+        dose = pd.to_numeric(raw[dose_col], errors="coerce")
+        df = pd.DataFrame({
+            "bolus_ts": t.dt.strftime("%d/%m/%Y %H:%M"),
+            "bolus_dose": dose,
+        }).dropna(subset=["bolus_ts", "bolus_dose"])
+        return df[BOLUS_COLUMNS]
+
+    # Extract positive insulin boluses within the requested local time window
+    treatments = _fetch_treatments(nightscout_url, start_local, end_local, timezone_name)
+    rows = []
+    for item in treatments:
+        raw_ts = item.get("created_at") or item.get("dateString")
+        insulin_u = item.get("insulin")
+        if not raw_ts or insulin_u is None:
+            continue
+        try:
+            dose_u = float(insulin_u)
+            if dose_u <= 0:
+                continue
+            ts_local = _parse_ns_ts_local(raw_ts, timezone_name)
+            if start_local <= ts_local < end_local:
+                rows.append({
+                    "bolus_ts": ts_local.strftime("%d/%m/%Y %H:%M"),
+                    "bolus_dose": round(dose_u, 4),
+                })
+        except (TypeError, ValueError):
+            continue
+
+    df = pd.DataFrame(rows, columns=BOLUS_COLUMNS)
+    if not df.empty:
+        df["_sort_t"] = pd.to_datetime(df["bolus_ts"], format="%d/%m/%Y %H:%M")
+        df = df.sort_values("_sort_t").drop(columns=["_sort_t"]).reset_index(drop=True)
+    return df
+
+
+def save_insulin_csvs(
+    nightscout_url: str,
+    start_ts: datetime,
+    end_ts: datetime,
+    basal_out: Path,
+    bolus_out: Path,
+    timezone_name: str = "Europe/Amsterdam",
+    insulin_kind: str = "R",
+    step_minutes: int = 5,
+    raw_basal_csv: Path | None = None,
+    raw_bolus_csv: Path | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Generate and write both basal and bolus CSVs matching the expected schema."""
+    basal_df = build_basal_export_df(
+        nightscout_url=nightscout_url,
+        start_ts=start_ts,
+        end_ts=end_ts,
+        timezone_name=timezone_name,
+        insulin_kind=insulin_kind,
+        step_minutes=step_minutes,
+        raw_basal_csv=raw_basal_csv,
+    )
+    bolus_df = build_bolus_export_df(
+        nightscout_url=nightscout_url,
+        start_ts=start_ts,
+        end_ts=end_ts,
+        timezone_name=timezone_name,
+        raw_bolus_csv=raw_bolus_csv,
+    )
+
+    basal_out.parent.mkdir(parents=True, exist_ok=True)
+    bolus_out.parent.mkdir(parents=True, exist_ok=True)
+
+    # Preserve trailing commas on basal rows: basal_ts,basal_dose,insulin_kind,,
+    basal_to_write = basal_df.rename(columns={"_empty1": "", "_empty2": ""})
+    basal_to_write.to_csv(basal_out, index=False)
+    bolus_df.to_csv(bolus_out, index=False)
+    return basal_df, bolus_df
+
+
+# Example call for patient 2301 over a date range
+if __name__ == "__main__":
+    pid = "2301"
+    out_dir = Path("data/raw/T1D-UOM")
+
+    save_insulin_csvs(
+        nightscout_url="https://jouw-nightscout-url.herokuapp.com",
+        start_ts=datetime(2023, 11, 10, 0, 0),
+        end_ts=datetime(2023, 11, 18, 0, 0),
+        basal_out=out_dir / f"UoMBasal{pid}.csv",
+        bolus_out=out_dir / f"UoMBolus{pid}.csv",
+        timezone_name="Europe/Amsterdam",
+        insulin_kind="R",
+        step_minutes=5,
+    )

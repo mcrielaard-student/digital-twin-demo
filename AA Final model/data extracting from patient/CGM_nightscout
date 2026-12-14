@@ -65,6 +65,7 @@ def save_nightscout_glucose_csv(
     )
     output_csv.parent.mkdir(parents=True, exist_ok=True)
 
-    #Save CSV without row indices and return the resulting DataFrame
-    df.to_csv(output_csv, index=False)
+    #Open the target file and write bg_ts,value rows without row indices
+    with output_csv.open("w", encoding="utf-8", newline="") as file_obj:
+        df.to_csv(file_obj, index=False)
     return df

@@ -1,0 +1,161 @@
+from datetime import datetime
+from pathlib import Path
+import pandas as pd
+import requests
+
+# Output CSV schema expected for nutrition files
+NUTRITION_COLUMNS = [
+    "meal_ts",
+    "meal_type",
+    "meal_tag",
+    "carbs_g",
+    "prot_g",
+    "fat_g",
+    "fibre_g",
+]
+
+
+def _parse_ns_ts_local(raw_ts: str, timezone_name: str) -> pd.Timestamp:
+    """Convert a Nightscout timestamp to timezone-naive local time."""
+    # Parse as UTC first, convert to target local timezone, then drop tz info for uniform comparison
+    return (
+        pd.to_datetime(raw_ts, utc=True)
+        .tz_convert(timezone_name)
+        .tz_localize(None)
+    )
+
+
+def _infer_meal_type(ts_local: pd.Timestamp) -> str:
+    """Infer a basic meal type from local hour when not explicitly logged."""
+    hour = ts_local.hour
+    if 5 <= hour < 11:
+        return "Breakfast"
+    if 11 <= hour < 15:
+        return "Lunch"
+    if 17 <= hour < 22:
+        return "Dinner"
+    return "Snack"
+
+
+def build_nutrition_export_df(
+    nightscout_url: str,
+    start_ts: datetime,
+    end_ts: datetime,
+    timezone_name: str = "Europe/Amsterdam",
+    raw_nutrition_csv: Path | None = None,
+) -> pd.DataFrame:
+    """Build nutrition DataFrame matching: meal_ts,meal_type,meal_tag,carbs_g,prot_g,fat_g,fibre_g."""
+    start_local = pd.Timestamp(start_ts)
+    end_local = pd.Timestamp(end_ts)
+
+    # Branch 1: map an existing local raw CSV directly into the target schema
+    if raw_nutrition_csv is not None and raw_nutrition_csv.exists():
+        raw = pd.read_csv(raw_nutrition_csv, encoding="utf-8-sig")
+
+        # Detect timestamp and carbohydrate columns across common naming variants
+        ts_col = next((c for c in ["meal_ts", "timestamp", "time", "created_at"] if c in raw.columns), None)
+        carbs_col = next((c for c in ["carbs_g", "carbs", "carbInput"] if c in raw.columns), None)
+        if ts_col is None or carbs_col is None:
+            raise ValueError("Raw nutrition CSV must contain timestamp and carbs columns.")
+
+        # Format timestamps and drop rows missing a valid timestamp or carb value
+        t = pd.to_datetime(raw[ts_col], errors="coerce")
+        df = pd.DataFrame({
+            "meal_ts": t.dt.strftime("%d/%m/%Y %H:%M"),
+            "meal_type": raw["meal_type"].fillna("") if "meal_type" in raw.columns else "",
+            "meal_tag": raw["meal_tag"].fillna("") if "meal_tag" in raw.columns else "",
+            "carbs_g": pd.to_numeric(raw[carbs_col], errors="coerce"),
+            "prot_g": pd.to_numeric(raw["prot_g"], errors="coerce") if "prot_g" in raw.columns else "",
+            "fat_g": pd.to_numeric(raw["fat_g"], errors="coerce") if "fat_g" in raw.columns else "",
+            "fibre_g": pd.to_numeric(raw["fibre_g"], errors="coerce") if "fibre_g" in raw.columns else "",
+        }).dropna(subset=["meal_ts", "carbs_g"])
+        return df[NUTRITION_COLUMNS]
+
+    # Branch 2: convert local start/end boundaries to UTC and fetch Nightscout treatments
+    params = {
+        "find[created_at][$gte]": start_local.tz_localize(timezone_name).tz_convert("UTC").isoformat(),
+        "find[created_at][$lt]": end_local.tz_localize(timezone_name).tz_convert("UTC").isoformat(),
+        "count": 10000,
+    }
+    resp = requests.get(f"{nightscout_url.rstrip('/')}/api/v1/treatments.json", params=params, timeout=15)
+    resp.raise_for_status()
+    treatments = resp.json() if isinstance(resp.json(), list) else []
+
+    rows = []
+    for item in treatments:
+        # Skip entries without a timestamp or carb amount
+        raw_ts = item.get("created_at") or item.get("dateString")
+        carbs_raw = item.get("carbs")
+        if not raw_ts or carbs_raw is None:
+            continue
+        try:
+            # Keep only positive carb entries inside the requested [start_ts, end_ts) window
+            carbs_val = float(carbs_raw)
+            if carbs_val <= 0:
+                continue
+            ts_local = _parse_ns_ts_local(raw_ts, timezone_name)
+            if not (start_local <= ts_local < end_local):
+                continue
+
+            # Populate optional metadata/macros when present, otherwise leave blank
+            notes = str(item.get("notes") or "").strip()
+            meal_type = str(item.get("meal_type") or "").strip() or _infer_meal_type(ts_local)
+            protein_val = item.get("protein") if item.get("protein") is not None else ""
+            fat_val = item.get("fat") if item.get("fat") is not None else ""
+            fibre_val = item.get("fibre") if item.get("fibre") is not None else ""
+
+            rows.append({
+                "meal_ts": ts_local.strftime("%d/%m/%Y %H:%M"),
+                "meal_type": meal_type,
+                "meal_tag": notes,
+                "carbs_g": round(carbs_val, 2),
+                "prot_g": protein_val,
+                "fat_g": fat_val,
+                "fibre_g": fibre_val,
+            })
+        except (TypeError, ValueError):
+            # Ignore malformed numeric or timestamp fields
+            continue
+
+    # Sort meal events chronologically before returning
+    df = pd.DataFrame(rows, columns=NUTRITION_COLUMNS)
+    if not df.empty:
+        df["_sort_t"] = pd.to_datetime(df["meal_ts"], format="%d/%m/%Y %H:%M")
+        df = df.sort_values("_sort_t").drop(columns=["_sort_t"]).reset_index(drop=True)
+    return df
+
+
+def save_nutrition_csv(
+    nightscout_url: str,
+    start_ts: datetime,
+    end_ts: datetime,
+    output_csv: Path,
+    timezone_name: str = "Europe/Amsterdam",
+    raw_nutrition_csv: Path | None = None,
+) -> pd.DataFrame:
+    """Write formatted nutrition CSV for the preprocessing pipeline."""
+    # Build the formatted table, ensure parent folders exist, and write CSV without row indices
+    df = build_nutrition_export_df(
+        nightscout_url=nightscout_url,
+        start_ts=start_ts,
+        end_ts=end_ts,
+        timezone_name=timezone_name,
+        raw_nutrition_csv=raw_nutrition_csv,
+    )
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(output_csv, index=False)
+    return df
+
+
+# Example call writing UoMNutrition<pid>.csv into the raw folder expected by process()
+if __name__ == "__main__":
+    pid = "2301"
+    raw_dir = Path("data/raw/T1D-UOM")
+
+    save_nutrition_csv(
+        nightscout_url="https://jouw-nightscout-url.herokuapp.com",
+        start_ts=datetime(2023, 10, 22, 0, 0),
+        end_ts=datetime(2023, 12, 29, 0, 0),
+        output_csv=raw_dir / f"UoMNutrition{pid}.csv",
+        timezone_name="Europe/Amsterdam",
+    )

@@ -1,0 +1,216 @@
+# Imports
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+import numpy as np
+import pandas as pd
+
+# Expected output schema for the preprocessing pipeline
+ACTIVITY_COLUMNS = [
+    "activity_ts",
+    "activity_type",
+    "active_Kcal",
+    "step_count",
+    "distance_m",
+    "duration_s",
+    "active_time_s",
+    "start_time_s",
+    "start_time_offset_s",
+    "met",
+    "intensity",
+    "motion_intensity_mean",
+    "motion_intensity_max",
+]
+
+
+def _parse_timestamps_local(series: pd.Series, timezone_name: str) -> pd.Series:
+    """Convert timestamps to timezone-naive local time."""
+    ts = pd.to_datetime(series, errors="coerce")
+    if getattr(ts.dt, "tz", None) is not None:
+        return ts.dt.tz_convert(timezone_name).dt.tz_localize(None)
+    return ts
+
+
+def _estimate_met_series(
+    df: pd.DataFrame,
+    weight_kg: float = 75.0,
+    hr_rest: float = 60.0,
+    hr_max: float = 190.0,
+) -> pd.Series:
+    """Estimate MET from the first available watch metric column."""
+    if "met" in df.columns:
+        return pd.to_numeric(df["met"], errors="coerce").clip(lower=1.0)
+
+    if "kcal_per_min" in df.columns:
+        kcal_min = pd.to_numeric(df["kcal_per_min"], errors="coerce").clip(lower=0.0)
+        return (kcal_min / (3.5 * max(weight_kg, 30.0) / 200.0)).clip(lower=1.0)
+
+    if "active_kcal" in df.columns:
+        active_kcal = pd.to_numeric(df["active_kcal"], errors="coerce").clip(lower=0.0)
+        return (1.0 + (active_kcal / (3.5 * max(weight_kg, 30.0) / 200.0))).clip(lower=1.0)
+
+    # Piecewise cadence-to-MET lookup when steps are available
+    if "steps_per_min" in df.columns:
+        spm = pd.to_numeric(df["steps_per_min"], errors="coerce").clip(lower=0.0)
+        met_vals = np.interp(
+            spm,
+            [0.0, 20.0, 80.0, 110.0, 150.0, 180.0],
+            [1.0, 1.5, 2.5, 3.5, 7.0, 10.0],
+        )
+        return pd.Series(met_vals, index=df.index, dtype=float)
+
+    if "steps" in df.columns:
+        steps = pd.to_numeric(df["steps"], errors="coerce").clip(lower=0.0)
+        met_vals = np.interp(
+            steps,
+            [0.0, 20.0, 80.0, 110.0, 150.0, 180.0],
+            [1.0, 1.5, 2.5, 3.5, 7.0, 10.0],
+        )
+        return pd.Series(met_vals, index=df.index, dtype=float)
+
+    # Heart rate reserve (%HRR) fallback
+    if "hr_bpm" in df.columns:
+        hr = pd.to_numeric(df["hr_bpm"], errors="coerce")
+        denom = max(hr_max - hr_rest, 1.0)
+        hrr = ((hr - hr_rest) / denom).clip(lower=0.0, upper=1.0)
+        return (1.0 + 6.0 * hrr).clip(lower=1.0)
+
+    return pd.Series(1.0, index=df.index, dtype=float)
+
+
+def _utc_offset_seconds(ts_local: pd.Timestamp, timezone_name: str) -> int:
+    """Return local UTC offset in seconds (accounts for DST)."""
+    aware = ts_local.tz_localize(ZoneInfo(timezone_name))
+    offset = aware.utcoffset()
+    return int(offset.total_seconds()) if offset is not None else 0
+
+
+def build_activity_export_df(
+    watch_csv: Path,
+    timezone_name: str = "Europe/Amsterdam",
+    start_ts: datetime | None = None,
+    end_ts: datetime | None = None,
+    weight_kg: float = 75.0,
+    hr_rest: float = 60.0,
+    hr_max: float = 190.0,
+) -> pd.DataFrame:
+    """Aggregate watch activity data into 15-minute slots for preprocessing."""
+    raw = pd.read_csv(watch_csv)
+    if "timestamp" not in raw.columns:
+        raise ValueError("Expected a 'timestamp' column in the watch CSV.")
+
+    # Normalize timestamps to local time and sort chronologically
+    raw["t_local"] = _parse_timestamps_local(raw["timestamp"], timezone_name)
+    raw = raw.dropna(subset=["t_local"]).sort_values("t_local").reset_index(drop=True)
+
+    if start_ts is not None:
+        raw = raw[raw["t_local"] >= pd.Timestamp(start_ts)]
+    if end_ts is not None:
+        raw = raw[raw["t_local"] < pd.Timestamp(end_ts)]
+
+    if raw.empty:
+        return pd.DataFrame(columns=ACTIVITY_COLUMNS)
+
+    met_series = _estimate_met_series(raw, weight_kg=weight_kg, hr_rest=hr_rest, hr_max=hr_max).fillna(1.0)
+    steps_series = (
+        pd.to_numeric(raw["steps"], errors="coerce").fillna(0.0)
+        if "steps" in raw.columns
+        else pd.to_numeric(raw["steps_per_min"], errors="coerce").fillna(0.0)
+        if "steps_per_min" in raw.columns
+        else pd.Series(0.0, index=raw.index)
+    )
+    kcal_series = (
+        pd.to_numeric(raw["active_kcal"], errors="coerce").fillna(0.0)
+        if "active_kcal" in raw.columns
+        else pd.to_numeric(raw["kcal_per_min"], errors="coerce").fillna(0.0)
+        if "kcal_per_min" in raw.columns
+        else pd.Series(0.0, index=raw.index)
+    )
+    dist_series = (
+        pd.to_numeric(raw["distance_m"], errors="coerce").fillna(0.0)
+        if "distance_m" in raw.columns
+        else pd.Series(0.0, index=raw.index)
+    )
+    has_explicit_type = "activity_type" in raw.columns
+
+    # Bucket samples into 15-minute (900s) slots
+    work = pd.DataFrame({
+        "slot": raw["t_local"].dt.floor("15min"),
+        "met": met_series,
+        "steps": steps_series,
+        "kcal": kcal_series,
+        "dist": dist_series,
+        "activity_type": (
+            raw["activity_type"].astype(str).str.upper().str.strip()
+            if has_explicit_type
+            else ""
+        ),
+    })
+
+    # Infer activity_type if not already present in the input file
+    if not has_explicit_type:
+        work["activity_type"] = np.where(
+            (work["met"] >= 6.0) | (work["steps"] >= 140),
+            "RUNNING",
+            np.where((work["met"] > 1.3) | (work["steps"] > 0), "WALKING", "SEDENTARY"),
+        )
+
+    rows = []
+    for (slot, act_type), grp in work.groupby(["slot", "activity_type"], sort=True):
+        n_samples = len(grp)
+
+        if act_type == "SEDENTARY":
+            active_time_s = 900 if n_samples == 0 else min(900, max(60, int(round(n_samples * 60))))
+            mean_met = 1.0
+            intensity = "SEDENTARY"
+            motion_mean = 0
+            motion_max = int(min(7, max(0, round((float(grp["met"].mean()) - 1.0) * 2))))
+        else:
+            active_time_s = int(np.clip(n_samples * 60, 15, 900))
+            mean_met = round(float(grp["met"].mean()), 7)
+            intensity = "HIGHLY_ACTIVE" if (act_type == "RUNNING" or mean_met >= 6.0) else "ACTIVE"
+            motion_mean = round(float(np.clip((mean_met - 1.0) * 1.2, 1.0, 5.0)), 1)
+            motion_max = int(np.clip(round(motion_mean + 1), 1, 7))
+
+        rows.append({
+            "activity_ts": pd.Timestamp(slot).strftime("%d/%m/%Y %H:%M"),
+            "activity_type": act_type,
+            "active_Kcal": int(round(float(grp["kcal"].sum()))),
+            "step_count": int(round(float(grp["steps"].sum()))),
+            "distance_m": round(float(grp["dist"].sum()), 2),
+            "duration_s": 900,
+            "active_time_s": active_time_s,
+            "start_time_s": int(pd.Timestamp(slot).timestamp()),
+            "start_time_offset_s": _utc_offset_seconds(pd.Timestamp(slot), timezone_name),
+            "met": mean_met,
+            "intensity": intensity,
+            "motion_intensity_mean": motion_mean,
+            "motion_intensity_max": motion_max,
+        })
+
+    return pd.DataFrame(rows, columns=ACTIVITY_COLUMNS)
+
+
+def save_activity_export_csv(
+    watch_csv: Path,
+    output_csv: Path,
+    timezone_name: str = "Europe/Amsterdam",
+    start_ts: datetime | None = None,
+    end_ts: datetime | None = None,
+    weight_kg: float = 75.0,
+    hr_rest: float = 60.0,
+    hr_max: float = 190.0,
+) -> pd.DataFrame:
+    """Write the formatted 15-minute activity DataFrame to CSV."""
+    df = build_activity_export_df(
+        watch_csv=watch_csv,
+        timezone_name=timezone_name,
+        start_ts=start_ts,
+        end_ts=end_ts,
+        weight_kg=weight_kg,
+        hr_rest=hr_rest,
+        hr_max=hr_max,
+    )
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(output_csv, index=False)
+    return df
