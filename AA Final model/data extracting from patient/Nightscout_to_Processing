@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""
+Nightscout_to_processing
+==============
+Turns Nightscout / CGM glucose data into the raw file format that the processing script reads:
+
+    data/raw/T1D-UOM/Glucose Data/UoMGlucose<pid>.csv
+
+        bg_ts,value
+        01/10/2023 00:04,7.5        bg_ts = LOCAL time, DD/MM/YYYY HH:MM
+        01/10/2023 00:09,8.0        value = glucose in mmol/L  (Nightscout sgv in mg/dL / 18)
+
+Two ways to get the Nightscout data:
+
+  1. A file we saved earlier (JSON as returned by the Nightscout API, JSON lines, or CSV with a header):
+         python CGM_nightscout.py --pid 2301 --input saved_nightscout.json --timezone Europe/Amsterdam
+
+  2. Directly from the Nightscout API (read access needed; token or API secret if the site is protected):
+         python CGM_nightscout.py --pid 2301 --url https://my-site.example.com --start 2026-12-01 --end 2026-12-14
+
+What the input file is expected to contain (our assumption, because there is no real file yet):
+  * one row per reading, with a time column  -> date (epoch ms, UTC) / dateString (ISO 8601) / sysTime / timestamp ...
+  * and a glucose column                     -> sgv (mg/dL) / glucose / value ...
+  * optional `type` column: only rows with type == "sgv" are used (Nightscout also stores meter readings `mbg`
+    and calibrations `cal`).
+If the real file looks different the script stops with a message that lists the columns it found.
+
+Running it again appends to the existing UoMGlucose<pid>.csv (identical rows are not added twice);
+use --overwrite to start from scratch.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+
+# Settings (can be appended through the command line as well)
+
+PID = "2301"                       # patient number
+NIGHTSCOUT_URL = ""                # e.g. "https://my-site.example.com"  (leave empty when you use INPUT_FILE)
+INPUT_FILE = None                  # e.g. Path(r"C:\...\saved_nightscout.json")
+START = None                       # first LOCAL day to keep, "YYYY-MM-DD" (None = from the first reading)
+END = None                         # last LOCAL day to keep (inclusive), "YYYY-MM-DD" (None = until the last reading)
+TIMEZONE = "Europe/Amsterdam"      # local time zone of the patient (the processing script works in local time)
+
+MGDL_PER_MMOL = 18.0               # same factor as `mgdl_per_mmol` in the processing script
+VALID_MGDL = (20.0, 600.0)         # readings outside this range are sensor error codes, not glucose (assumption)
+OUT_TS_FMT = "%d/%m/%Y %H:%M"      # format of bg_ts in the raw files
+CHUNK_DAYS = 7                     # the API is read in windows of this many days (the default API limit is only 10 values)
+
+TIME_COLUMNS = ["date", "mills", "dateString", "sysTime", "created_at", "timestamp", "time", "datetime"]   # in order of preference
+GLUCOSE_COLUMNS = ["sgv", "glucose", "sensor_glucose", "mgdl", "mg/dl", "value", "bg"]
+NAIVE_FORMATS = ["%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S",
+                 "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M"]
+
+
+
+# Paths (same idea as in the processing script); !!!!Did not know yet where the data input would be stored in our file!!!
+
+def find_project_root() -> Path:
+    """First folder above this script that contains data/raw/T1D-UOM (or data/processed/T1D-UOM)."""
+    here = Path(__file__).resolve().parent
+    for cand in [here, *here.parents]:
+        if (cand / "data" / "raw" / "T1D-UOM").is_dir() or (cand / "data" / "processed" / "T1D-UOM").is_dir():
+            return cand
+    print("WARNING: no folder with data/raw/T1D-UOM found above the script; using the parent of the script folder.")
+    return here.parent
+
+
+# Getting the raw Nightscout data
+
+def load_saved_file(path: Path) -> pd.DataFrame:
+    """Read a saved Nightscout file: JSON (list or {'entries': [...]}), JSON lines, or CSV/TSV with a header."""
+    suffix = path.suffix.lower()
+    text_kw = dict(encoding="utf-8-sig")
+    if suffix == ".json":
+        obj = json.loads(path.read_text(**text_kw))
+        if isinstance(obj, dict):
+            for key in ("entries", "data", "result", "items"):
+                if isinstance(obj.get(key), list):
+                    obj = obj[key]
+                    break
+            else:
+                obj = [obj]                                   # a single entry
+        return pd.json_normalize(obj)
+    if suffix in (".jsonl", ".ndjson"):
+        rows = [json.loads(line) for line in path.read_text(**text_kw).splitlines() if line.strip()]
+        return pd.json_normalize(rows)
+    if suffix in (".csv", ".tsv", ".txt"):
+        return pd.read_csv(path, sep=None, engine="python", **text_kw)       # sniffs the delimiter
+    raise ValueError(f"Unsupported file type {suffix!r}; use .json, .jsonl or .csv")
+
+
+def fetch_nightscout_entries(url: str, start_utc: pd.Timestamp, end_utc: pd.Timestamp, token: str | None = None,
+                             api_secret: str | None = None, chunk_days: int = CHUNK_DAYS,
+                             query_field: str = "dateString", timeout: int = 30) -> pd.DataFrame:
+    """
+    Read sensor glucose values from <url>/api/v1/entries/sgv.json in windows of `chunk_days`.
+    NOTE: by default the Nightscout API returns only the latest 10 values, so every request gets a date window
+    plus a large `count`. Authentication (if the site needs it): `token` (?token=...) or `api_secret` (sent as SHA-1 hash).
+    """
+    import requests                                                                   # only needed for this mode
+
+    endpoint = url.rstrip("/") + "/api/v1/entries/sgv.json"
+    headers = {"api-secret": hashlib.sha1(api_secret.encode("utf-8")).hexdigest()} if api_secret else {}
+    entries, cur = [], start_utc
+    while cur < end_utc:
+        nxt = min(cur + pd.Timedelta(days=chunk_days), end_utc)
+        if query_field == "dateString":
+            lo, hi = cur.strftime("%Y-%m-%dT%H:%M:%S.000Z"), nxt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        else:                                                                         # query_field == "date": epoch ms
+            lo, hi = str(int(cur.timestamp() * 1000)), str(int(nxt.timestamp() * 1000))
+        params = {f"find[{query_field}][$gte]": lo, f"find[{query_field}][$lt]": hi, "count": 100000}
+        if token:
+            params["token"] = token
+        resp = requests.get(endpoint, params=params, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        chunk = resp.json()
+        print(f"   {cur:%Y-%m-%d} -> {nxt:%Y-%m-%d} (UTC): {len(chunk)} readings")
+        entries.extend(chunk)
+        cur = nxt
+    return pd.json_normalize(entries) if entries else pd.DataFrame()
+
+# Convert to bg_ts / value
+
+def _first_present(columns, candidates):
+    lower = {str(c).lower(): c for c in columns}
+    return [lower[c.lower()] for c in candidates if c.lower() in lower]
+
+
+def _parse_aware(txt: pd.Series) -> pd.Series:
+    """Parse ISO strings that carry a time zone (Z or +01:00) to UTC."""
+    try:
+        return pd.to_datetime(txt, format="ISO8601", utc=True, errors="coerce")        # pandas >= 2
+    except ValueError:
+        return pd.to_datetime(txt, utc=True, errors="coerce")                           # older pandas
+
+
+def _parse_naive(txt: pd.Series) -> pd.Series:
+    out = pd.Series(pd.NaT, index=txt.index, dtype="datetime64[ns]")
+    for fmt in NAIVE_FORMATS:
+        todo = out.isna()
+        if not todo.any():
+            break
+        out[todo] = pd.to_datetime(txt[todo], format=fmt, errors="coerce")
+    return out
+
+
+def to_utc(series: pd.Series, timezone: str, naive_is: str = "utc") -> tuple[pd.Series, int]:
+    """
+    Timestamps -> tz-aware UTC. Handles epoch numbers (ms or s), ISO strings with a time zone, and strings without
+    time zone (interpreted as UTC or as local time, see `naive_is`). Returns (utc series, number of naive strings).
+    """
+    out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns, UTC]")
+    num = pd.to_numeric(series, errors="coerce")
+    is_num = num.notna()
+    if is_num.any():                                                                   # epoch: ms (Nightscout `date`) or s
+        unit = "ms" if num[is_num].abs().median() > 1e11 else "s"
+        out[is_num] = pd.to_datetime(num[is_num], unit=unit, utc=True)
+    rest = (~is_num) & series.notna()
+    n_naive = 0
+    if rest.any():
+        txt = series[rest].astype(str).str.strip()
+        aware = txt.str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", regex=True)
+        if aware.any():
+            out[txt.index[aware]] = _parse_aware(txt[aware])
+        naive = ~aware
+        if naive.any():
+            n_naive = int(naive.sum())
+            parsed = _parse_naive(txt[naive])
+            tz = "UTC" if naive_is == "utc" else timezone
+            localized = parsed.dt.tz_localize(tz, ambiguous="NaT", nonexistent="NaT")  # DST edge cases -> dropped
+            out[txt.index[naive]] = localized.dt.tz_convert("UTC")
+    return out, n_naive
+
+
+def entries_to_glucose(raw: pd.DataFrame, timezone: str = TIMEZONE, naive_is: str = "utc", units: str = "auto",
+                       start: str | None = None, end: str | None = None):
+    """
+    Raw Nightscout rows -> DataFrame with the two raw-format columns (bg_ts, value) + a dict with counts for the report.
+    """
+    stats = {"rows_in": len(raw)}
+    if raw.empty:
+        raise ValueError("No Nightscout rows to convert.")
+    df = raw.copy()
+
+    # keep sensor glucose only (Nightscout also holds meter readings 'mbg' and calibrations 'cal')
+    if "type" in df.columns:
+        keep = df["type"].isna() | df["type"].astype(str).str.lower().eq("sgv")
+        stats["not_sgv"] = int((~keep).sum())
+        df = df[keep]
+
+    tcols = _first_present(df.columns, TIME_COLUMNS)
+    gcols = _first_present(df.columns, GLUCOSE_COLUMNS)
+    if not tcols or not gcols:
+        raise ValueError(f"Could not find a time column ({TIME_COLUMNS}) and a glucose column ({GLUCOSE_COLUMNS}). "
+                         f"Columns in the file: {list(df.columns)}")
+    gcol = gcols[0]
+
+    # time: use the first time column, fill the rows where it is empty from the next columns
+    utc = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns, UTC]")
+    n_naive = 0
+    for tcol in tcols:
+        missing = utc.isna()
+        if not missing.any():
+            break
+        got, nn = to_utc(df.loc[missing, tcol], timezone, naive_is)
+        utc[missing] = got
+        n_naive += nn
+    stats["naive_strings"] = n_naive
+    stats["bad_time"] = int(utc.isna().sum())
+
+    # glucose -> mg/dL
+    g = pd.to_numeric(df[gcol], errors="coerce")
+    name = str(gcol).lower()
+    if units != "auto":
+        unit, how = units, "set with --units"
+    elif name == "sgv" or "mg" in name:
+        unit, how = "mgdl", "from the column name"
+    elif "mmol" in name:
+        unit, how = "mmol", "from the column name"
+    else:
+        unit, how = ("mmol" if g.median() < 40 else "mgdl"), "GUESSED from the values"   # typical mg/dL 70-250, mmol/L 4-14
+    stats["glucose_column"], stats["unit_assumed"], stats["unit_how"] = gcol, unit, how
+    mgdl = g * MGDL_PER_MMOL if unit == "mmol" else g
+
+    out = pd.DataFrame({"utc": utc, "mgdl": mgdl}).dropna()
+    lo, hi = VALID_MGDL
+    bad_value = ~out.mgdl.between(lo, hi)
+    stats["invalid_value"] = int(bad_value.sum()) + int(g.isna().sum())
+    out = out[~bad_value]
+
+    # one reading per instant (several uploaders can send the same reading); compare on UTC, not on local time,
+    # because the hour after the DST change exists twice in local time
+    out = out.sort_values("utc", kind="stable")
+    stats["duplicates"] = int(out.utc.duplicated(keep="last").sum())
+    out = out[~out.utc.duplicated(keep="last")]
+
+    # UTC -> local clock time (naive), minute resolution
+    out["local"] = out.utc.dt.tz_convert(timezone).dt.tz_localize(None).dt.floor("min")
+    if start:
+        out = out[out.local >= pd.Timestamp(start)]
+    if end:
+        out = out[out.local < pd.Timestamp(end) + pd.Timedelta(days=1)]
+    stats["rows_out"] = len(out)
+    if out.empty:
+        raise ValueError("No readings left after filtering (check --start/--end, --timezone and the unit).")
+
+    result = pd.DataFrame({
+        "bg_ts": out.local.dt.strftime(OUT_TS_FMT).values,
+        "value": (out.mgdl / MGDL_PER_MMOL).round(2).values,
+    })
+    stats["first"], stats["last"] = out.local.iloc[0], out.local.iloc[-1]
+    step = out.local.diff().dt.total_seconds().div(60)
+    stats["median_step_min"] = float(step.median()) if len(step) > 1 else float("nan")
+    return result, stats
+
+
+# Writing the raw file
+
+def write_glucose_csv(df: pd.DataFrame, out_path: Path, overwrite: bool = False) -> int:
+    """Write UoMGlucose<pid>.csv; if it exists, append the new rows (identical rows are not duplicated)."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    n_before = 0
+    if out_path.exists() and not overwrite:
+        old = pd.read_csv(out_path, encoding="utf-8-sig")
+        if list(old.columns) != ["bg_ts", "value"]:
+            raise ValueError(f"{out_path} exists but has columns {list(old.columns)}, expected ['bg_ts', 'value']. "
+                             f"Use --overwrite to replace it.")
+        n_before = len(old)
+        df = pd.concat([old, df], ignore_index=True).drop_duplicates(["bg_ts", "value"], keep="last")
+    order = pd.to_datetime(df["bg_ts"], format=OUT_TS_FMT).argsort(kind="stable")
+    df = df.iloc[order]
+    df.to_csv(out_path, index=False, encoding="utf-8")
+    return n_before
+
+
+
+# Command line
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Nightscout/CGM glucose -> UoMGlucose<pid>.csv (raw format)")
+    ap.add_argument("--pid", default=PID, help="patient number, e.g. 2301")
+    ap.add_argument("--input", type=Path, default=INPUT_FILE, help="saved Nightscout file (.json/.jsonl/.csv)")
+    ap.add_argument("--url", default=NIGHTSCOUT_URL, help="Nightscout site, e.g. https://my-site.example.com")
+    ap.add_argument("--start", default=START, help="first local day, YYYY-MM-DD")
+    ap.add_argument("--end", default=END, help="last local day (inclusive), YYYY-MM-DD")
+    ap.add_argument("--timezone", default=TIMEZONE, help="local time zone of the patient, e.g. Europe/Amsterdam")
+    ap.add_argument("--naive-timestamps", choices=["utc", "local"], default="utc",
+                    help="how to read timestamps WITHOUT time zone information (default: utc)")
+    ap.add_argument("--units", choices=["auto", "mgdl", "mmol"], default="auto", help="unit of the glucose column")
+    ap.add_argument("--token", default=os.environ.get("NIGHTSCOUT_TOKEN"), help="Nightscout access token (or env NIGHTSCOUT_TOKEN)")
+    ap.add_argument("--api-secret", default=os.environ.get("NIGHTSCOUT_API_SECRET"), help="Nightscout API secret (or env NIGHTSCOUT_API_SECRET)")
+    ap.add_argument("--query-field", choices=["dateString", "date"], default="dateString",
+                    help="field used for the date window in API mode (try 'date' if the server returns nothing)")
+    ap.add_argument("--out-dir", type=Path, default=None, help="default: <project>/data/raw/T1D-UOM/Glucose Data")
+    ap.add_argument("--overwrite", action="store_true", help="replace an existing UoMGlucose<pid>.csv instead of appending")
+    args = ap.parse_args(argv)
+
+    if bool(args.input) == bool(args.url):
+        ap.error("give exactly one of --input (saved file) or --url (Nightscout API)")
+    out_dir = args.out_dir or (find_project_root() / "data" / "raw" / "T1D-UOM" / "Glucose Data")
+    out_path = out_dir / f"UoMGlucose{args.pid}.csv"
+
+    print(f"Patient {args.pid} | time zone {args.timezone}")
+    if args.input:
+        print(f"Reading saved file: {args.input}")
+        raw = load_saved_file(args.input)
+    else:
+        start = args.start or (pd.Timestamp.now(tz=args.timezone).normalize() - pd.Timedelta(days=14)).strftime("%Y-%m-%d")
+        end = args.end or pd.Timestamp.now(tz=args.timezone).strftime("%Y-%m-%d")
+        start_utc = pd.Timestamp(start).tz_localize(args.timezone).tz_convert("UTC")
+        end_utc = (pd.Timestamp(end) + pd.Timedelta(days=1)).tz_localize(args.timezone).tz_convert("UTC")
+        print(f"Reading {args.url} from {start} to {end} (local days)")
+        raw = fetch_nightscout_entries(args.url, start_utc, end_utc, args.token, args.api_secret,
+                                       query_field=args.query_field)
+        args.start, args.end = start, end
+
+    glucose, st = entries_to_glucose(raw, args.timezone, args.naive_timestamps, args.units, args.start, args.end)
+    n_before = write_glucose_csv(glucose, out_path, args.overwrite)
+
+    print("\n--- report ---")
+    print(f"rows read                 : {st['rows_in']}")
+    if "not_sgv" in st:
+        print(f"skipped (type is not sgv) : {st['not_sgv']}")
+    print(f"glucose column / unit     : {st['glucose_column']} / {st['unit_assumed']} ({st['unit_how']})")
+    print(f"time could not be read    : {st['bad_time']}")
+    print(f"invalid glucose values    : {st['invalid_value']}  (outside {VALID_MGDL[0]:.0f}-{VALID_MGDL[1]:.0f} mg/dL or not a number)")
+    print(f"duplicate readings        : {st['duplicates']}")
+    print(f"rows written              : {st['rows_out']}  ({st['first']:%d/%m/%Y %H:%M} -> {st['last']:%d/%m/%Y %H:%M} local)")
+    print(f"median step               : {st['median_step_min']:.1f} min")
+    if st["naive_strings"]:
+        print(f"WARNING: {st['naive_strings']} timestamps had no time zone and were read as "
+              f"{'UTC' if args.naive_timestamps == 'utc' else 'LOCAL time'} (--naive-timestamps). Check this!")
+    if st["unit_how"].startswith("GUESSED"):
+        print(f"WARNING: the unit of column '{st['glucose_column']}' was guessed ({st['unit_assumed']}); use --units to be sure.")
+    print(f"{'appended to' if n_before else 'written to'} {out_path}" + (f" (file had {n_before} rows)" if n_before else ""))
+
+
+if __name__ == "__main__":
+    main()
