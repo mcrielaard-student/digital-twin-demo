@@ -42,7 +42,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Settings
 BAND = (10, 90)                     # percentiles of the prediction band (nominal coverage: 80 %)
-N_SAMPLES = 50                      # simulations per day for the prediction band
+N_SAMPLES = 20                      # simulations per day for the prediction band
 MIN_POOL = 1                        # minimum number of fitted meals needed to build the band
 
 CRITERIA = {
