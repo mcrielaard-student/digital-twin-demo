@@ -25,12 +25,13 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from lmfit import Parameters, minimize, fit_report
+from scipy.stats import qmc
 
 # Project root
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Settings
-PATIENT = 2314
+PATIENT = 2301
 
 data_dir = str(PROJECT_ROOT) +'/data/processed/data_patients/patient' + str(PATIENT)
 parameter_dir = str(PROJECT_ROOT) +'/parameters'
@@ -47,13 +48,17 @@ STD_MEAL = {'f': 1.0, 'tau_m': 40.0}                # default meal parameters of
 
 # lmfit bounds: (min, max) for each fitted parameter
 BOUNDS = {
+    'p1': (0.00000000001, 10.0),                    # relative bound: p1 allowed between 0.00000000001x and 10x their standard value
+    'p3': (0.1, 10.0),                              # relative bound: p3 allowed between 0.1x and 10x their standard value
     'Gb': (20, 250),                                # basal glucose [mg/dl]
     'f': (0.1, 3.0),                                # CHO fraction absorbed [-] (scaling factor)
     'tau_m': (10, 150),                             # time of maximum glucose appearance [min]
 }
-REL_BOUNDS_P = (0.1, 10.0)                    # p1, p3 allowed between 0.0001x and 10000x their standard value
+
 W_MIN = 0.0                                         # minimum effect a new parameter fit can have
 MAX_NFEV = 40                                       # max. number of iterations per fit (is only used in case of per-meal fits)
+LHS_N_POINTS = 100                                  # number of Latin-hypercube starting points evaluated
+LHS_N_STARTS = 5                                    # number of best LHS points sent to the local optimizer
 
 # Parameter files
 def load_params(path):
@@ -126,10 +131,17 @@ def load_day(patient, day, weight, Ib_file, params_ins):
     if not mask.any():
         raise ValueError('no glucose readings left after exclusions')
 
-    first = int(np.argmax(valid))                   # first valid reading gives the starting glucose G0
-    G0 = float(glucose[first])
-    if t_all[first] > 60:
-        print(f'  Note: first valid glucose reading of day {day} is at minute {t_all[first]}; G0 is taken from there')
+    first = int(np.flatnonzero(valid)[0])
+    t_start = int(t_all[first])
+
+    # Only use measured glucose as G0 if it belongs to minute 0.
+    # Otherwise, start the simulation at minute 0 using Gb.
+    G0 = float(glucose[first]) if t_start == 0 else None
+
+    if t_start > 0:
+        print(
+            f'  Note: first valid glucose reading of day {day} is at minute {t_start}; simulation starts at minute 0 using Gb.'
+        )
 
     ub = input['ub'].values.astype(float).copy()
     ub_ref = float(np.median(ub[ub > 0]))      # typical basal rate of the day
@@ -147,7 +159,7 @@ def load_day(patient, day, weight, Ib_file, params_ins):
         'PA': input['PA'].values,
         'meal': input['meal'].values,
         'u': input['u'].values,
-        'ub': input['ub'].values,
+        'ub': ub,
         'weight': weight,
         'Ib': Ib,
         'G0': G0,
@@ -185,7 +197,7 @@ def make_parameters(start, p_std, n_meals):
     # p1 and p3 are bounded relative to the standard values (not the stored ones), so that repeated updates cannot drift away step by step. 
     pars = Parameters()
     for name in ('p1', 'p3'):
-        lo, hi = REL_BOUNDS_P[0] * p_std[name], REL_BOUNDS_P[1] * p_std[name]
+        lo, hi = BOUNDS[name][0] * p_std[name], BOUNDS[name][1] * p_std[name]
         pars.add(name, value=min(max(start[name], lo), hi), min=lo, max=hi)
     pars.add('Gb', value=min(max(start['Gb'], BOUNDS['Gb'][0]), BOUNDS['Gb'][1]),
              min=BOUNDS['Gb'][0], max=BOUNDS['Gb'][1])
@@ -203,12 +215,62 @@ def residual(pars, day, base):
         res = np.full_like(res, 1e6)
     return res
 
+def lhs_starting_points(day, p_std, n_points=LHS_N_POINTS, seed=None):
+    # Generate LHS points over the complete fitted-parameter space.
+    # p1 and p3 are sampled logarithmically because their bounds span orders of magnitude;
+    # Gb, f and tau_m are sampled linearly.
+    f_names, tau_names = meal_names(day['n_meals'])
+    names = ['p1', 'p3', 'Gb'] + f_names + tau_names
+
+    p1_bounds = (BOUNDS['p1'][0] * p_std['p1'], BOUNDS['p1'][1] * p_std['p1'])
+    p3_bounds = (BOUNDS['p3'][0] * p_std['p3'], BOUNDS['p3'][1] * p_std['p3'])
+    bounds = {
+        'p1': p1_bounds,
+        'p3': p3_bounds,
+        'Gb': BOUNDS['Gb'],
+        **{name: BOUNDS['f'] for name in f_names},
+        **{name: BOUNDS['tau_m'] for name in tau_names},
+    }
+
+    unit_samples = qmc.LatinHypercube(d=len(names), seed=seed).random(n=n_points)
+    starts = []
+    for sample in unit_samples:
+        start = {}
+        for j, name in enumerate(names):
+            lo, hi = bounds[name]
+            if name in ('p1', 'p3'):
+                start[name] = float(np.exp(np.log(lo) + sample[j] * (np.log(hi) - np.log(lo))))
+            else:
+                start[name] = float(lo + sample[j] * (hi - lo))
+        starts.append(start)
+    return starts
+
 def fit_day(day, start, p_std, base):
-    # diff_step: ODE solver noise makes very small finite-difference steps unreliable
-    # x_scale='jac': parameters differ by orders of magnitude (p3 ~ 1e-5, Gb ~ 100)
-    pars = make_parameters(start, p_std, day['n_meals'])
-    return minimize(residual, pars, args=(day, base), method='least_squares',
-                    diff_step=1e-3, x_scale='jac', max_nfev=MAX_NFEV)
+    # First score 100 LHS points, then run the local optimizer from the five lowest-cost points.
+    # The stored daily values are not used as the optimizer's starting point; they remain the
+    # reference values used by the running-average update after fitting.
+    seed = PATIENT + int(day['day'])
+    candidates = lhs_starting_points(day, p_std, seed=seed)
+    scored = []
+    for candidate in candidates:
+        pars = make_parameters(candidate, p_std, day['n_meals'])
+        r = residual(pars, day, base)
+        cost = float(np.dot(r, r))
+        scored.append((cost, candidate))
+
+    best_candidates = sorted(scored, key=lambda item: item[0])[:LHS_N_STARTS]
+    results = []
+    for initial_cost, candidate in best_candidates:
+        pars = make_parameters(candidate, p_std, day['n_meals'])
+        result = minimize(residual, pars, args=(day, base), method='least_squares',
+                          diff_step=1e-3, x_scale='jac', max_nfev=MAX_NFEV)
+        results.append((float(result.chisqr), initial_cost, result))
+
+    # Return the best converged local fit, not simply the best initial LHS point.
+    final_cost, initial_cost, best_result = min(results, key=lambda item: item[0])
+    best_result.lhs_initial_cost = initial_cost
+    best_result.lhs_final_cost = final_cost
+    return best_result
 
 def rmse(values, day, base):
     # Root means square error over the data points used for fitting
