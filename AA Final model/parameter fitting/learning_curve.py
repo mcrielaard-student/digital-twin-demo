@@ -31,9 +31,9 @@ import validate_patient as vp
 # ----------------------------------------------------------------------------------------------------------------------
 # SETTINGS
 # ----------------------------------------------------------------------------------------------------------------------
-PATIENT = 2301
+PATIENT = 2314
 FIT_DAYS = list(range(1, 29))               # days fitted one after another (ascending order)
-VALIDATION_DAYS = list(range(44, 54))       # days validated after every fitted day (not in FIT_DAYS)
+VALIDATION_DAYS = list(range(70, 80))       # days validated after every fitted day (not in FIT_DAYS)
 OUTPUT_CSV = Path(__file__).resolve().parent / f'learning_curve_patient{PATIENT}.csv'
 CSV_SEP = ';'
 N_SAMPLES = 20                              # simulations per validation day for the 80 % band (0 = no band)

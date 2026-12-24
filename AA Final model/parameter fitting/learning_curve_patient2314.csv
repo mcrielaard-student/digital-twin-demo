@@ -1,0 +1,29 @@
+fit counter,RMSE,MARD,absolute bias,within 20/20,RMSE skill vs standard,RMSE skill vs persistence,80% prediction band coverage,verdict
+1,77.31,45.94,20.33,30.12,7.96,3.85,23.86,INSUFFICIENT CALIBRATION: collect more calibration days
+2,133.35,72.4,63.67,28.38,-58.74,-65.84,31.44,INSUFFICIENT CALIBRATION: collect more calibration days
+3,111.77,59.89,38.17,23.23,-33.06,-39,37.98,INSUFFICIENT CALIBRATION: collect more calibration days
+4,86.63,48.06,13.39,25.88,-3.13,-7.73,35.1,INSUFFICIENT CALIBRATION: collect more calibration days
+5,86.02,49.54,22.47,27.34,-2.4,-6.98,34.71,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+6,83.61,48.62,21.62,27.48,0.46,-3.99,36.1,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+7,79.19,46.02,17.43,28.14,5.73,1.52,33.43,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+8,81.07,47.11,19.43,27.97,3.49,-0.82,33.5,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+9,80.62,46.69,19.78,27.51,4.03,-0.26,33.25,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+10,69.3,39.54,3.93,29.63,17.5,13.82,32.8,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+11,68.95,39.75,4.36,29.43,17.92,14.26,32.59,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+12,68.49,38.64,1.43,30.09,18.46,14.82,31.34,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+13,68.36,37.61,2.12,29.98,18.62,14.99,31.97,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+14,67.55,36.9,4.33,30.16,19.59,16,34.23,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+15,67.18,36.47,5.75,30.3,20.03,16.45,34.75,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+16,67.87,36.48,6.45,30.16,19.21,15.6,34.96,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+17,67.33,36.33,6.06,30.26,19.85,16.27,33.98,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+18,67.55,36.83,3.3,30.71,19.58,15.99,33.91,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+19,69.42,37.75,1.96,30.4,17.36,13.66,34.96,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+20,75.77,41.49,1.68,27.27,9.8,5.77,38.68,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+21,76.42,41.88,2.86,27.51,9.03,4.96,40.24,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+22,78,42.92,4.94,27.44,7.14,2.99,41.18,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+23,79.05,43.48,5.14,27.27,5.89,1.69,40,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+24,78.86,43.27,4.93,27.23,6.12,1.93,40,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+25,77.6,42.65,3.76,27.34,7.63,3.5,41.6,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+26,75.79,41.18,0.13,27.79,9.77,5.74,39.41,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+27,75.95,41.46,0.71,27.55,9.58,5.54,36.8,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate
+28,75.01,40.76,1,27.55,10.71,6.72,42.37,DOES NOT MEET PROVISIONAL CRITERIA: patient-level prediction is not yet adequate

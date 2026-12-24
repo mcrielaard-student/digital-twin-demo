@@ -31,7 +31,7 @@ from scipy.stats import qmc
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Settings
-PATIENT = 2301
+PATIENT = 2314
 
 data_dir = str(PROJECT_ROOT) +'/data/processed/data_patients/patient' + str(PATIENT)
 parameter_dir = str(PROJECT_ROOT) +'/parameters'

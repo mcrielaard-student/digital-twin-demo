@@ -254,7 +254,15 @@ def validate(patient=fp.PATIENT, days=None, n_samples=N_SAMPLES, seed=0, make_fi
             values_with_meals(day, standard, [fp.STD_MEAL["f"]] * n,
                               [fp.STD_MEAL["tau_m"]] * n), day, base
         )["G"].values
-        pred_per = np.full(len(obs), float(day["G0"]), dtype=float)
+        # Persistence baseline: hold glucose at the starting value.
+        # If G0 is None, use the first available observed glucose value.
+        G0_per = day["G0"]
+        if G0_per is None:
+            G0_per = float(np.asarray(obs, dtype=float)[0])
+        else:
+            G0_per = float(G0_per)
+
+        pred_per = np.full(len(obs), G0_per, dtype=float)
 
         lo = hi = None
         coverage = None
@@ -311,12 +319,13 @@ def validate(patient=fp.PATIENT, days=None, n_samples=N_SAMPLES, seed=0, make_fi
     )
 
     notes = []
-    lo_b, hi_b = fp.REL_BOUNDS_P
     for name in ("p1", "p3"):
+        lo_b, hi_b = fp.BOUNDS[name]
         ratio = stored[name] / float(parameters_standard[name])
+
         if ratio <= lo_b * 1.05 or ratio >= hi_b * 0.95:
             notes.append(
-                f"{name} is near the edge of its allowed range ({ratio:.2f} x standard); "
+                f"{name} is near the edge of its allowed range ({ratio:.2g} x standard); "
                 "it may not be well determined by the available data."
             )
     if len(pool) == 0:
