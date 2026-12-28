@@ -1,4 +1,3 @@
-
 import pandas as pd
 from pathlib import Path
 
@@ -9,7 +8,7 @@ from data_laden import (
 )
 
 
-# 1. Define output folders
+# Define location for the cleaned datasets
 
 project_dir = Path(__file__).resolve().parent.parent
 
@@ -18,7 +17,7 @@ processed_dir = (
 )
 
 
-# 2. Function to save data per participant
+# Saves data separately for each participant
 
 def save_per_participant(df, prefix, output_folder):
 
@@ -38,9 +37,11 @@ def save_per_participant(df, prefix, output_folder):
     print(f"Saved {df['participant_id'].nunique()} participant files.")
 
 
-# 3. Clean glucose data
+# Clean glucose data
 
 glucose_clean = glucose.copy()
+
+# Standardize timestamps and glucose values
 
 glucose_clean["bg_ts"] = pd.to_datetime(
     glucose_clean["bg_ts"],
@@ -53,13 +54,13 @@ glucose_clean["value"] = pd.to_numeric(
     errors="coerce"
 )
 
-# Remove rows without a valid timestamp or glucose value
+# Remove measurements that cannot be linked to a patient, time or glucose value
 
 glucose_clean = glucose_clean.dropna(
     subset=["participant_id", "bg_ts", "value"]
 )
 
-# Remove exact duplicate measurements
+# Remove exact duplicates of the same glucose measurement
 
 before = len(glucose_clean)
 
@@ -73,9 +74,9 @@ print("\nGLUCOSE CLEANING")
 print("Exact duplicates removed:", exact_duplicates_removed)
 
 
-# 4. Resolve conflicting glucose measurements
+# Resolving conflicting glucose measurements
 
-# Find timestamps with multiple different glucose values
+# Look for timestamps with multiple different glucose values
 
 conflicting = glucose_clean.duplicated(
     subset=["participant_id", "bg_ts"],
@@ -84,7 +85,7 @@ conflicting = glucose_clean.duplicated(
 
 conflicting_data = glucose_clean[conflicting].copy()
 
-# Keep measurements without conflicting timestamps
+# Remove conflicting measurements and replace with interpolated value
 
 glucose_clean = glucose_clean[~conflicting].copy()
 
@@ -94,8 +95,6 @@ unresolved_conflicts = 0
 for (participant, timestamp), group in conflicting_data.groupby(
     ["participant_id", "bg_ts"]
 ):
-
-    # Get original glucose data for this participant
 
     patient_data = glucose_clean_original = glucose[
         glucose["participant_id"] == participant
@@ -116,14 +115,9 @@ for (participant, timestamp), group in conflicting_data.groupby(
         subset=["bg_ts", "value"]
     )
 
-    # Remove the conflicting timestamp itself
-
     patient_data = patient_data[
         patient_data["bg_ts"] != timestamp
     ]
-
-    # Remove exact duplicate timestamps for the search
-    # so the closest surrounding measurement can be selected
 
     patient_data = patient_data.sort_values("bg_ts")
 
@@ -135,7 +129,7 @@ for (participant, timestamp), group in conflicting_data.groupby(
         patient_data["bg_ts"] > timestamp
     ]
 
-    # Interpolate only if measurements exist before and after
+    # Estimate the glucose value using linear interpolation
 
     if not before_data.empty and not after_data.empty:
 
@@ -167,6 +161,8 @@ for (participant, timestamp), group in conflicting_data.groupby(
 
     else:
 
+        # Leave the measurement out if interpolation is not possible
+
         unresolved_conflicts += 1
 
         print(
@@ -175,7 +171,7 @@ for (participant, timestamp), group in conflicting_data.groupby(
         )
 
 
-# Add interpolated glucose measurements
+# Add the estimated glucose values
 
 interpolated_df = pd.DataFrame(interpolated_values)
 
@@ -192,14 +188,12 @@ print("Conflicting timestamps interpolated:", len(interpolated_df))
 print("Unresolved conflicting timestamps:", unresolved_conflicts)
 
 
-# 5. Keep existing CGM gaps
-
-# No interpolation is performed for ordinary missing time intervals.
+# Existing CGM gaps stay unchanged to avoid introducing artificial glucose data
 
 print("Existing CGM gaps have been left unchanged.")
 
 
-# 6. Clean activity data
+# Clean activity data
 
 activity_clean = activity.copy()
 
@@ -209,7 +203,7 @@ activity_clean["activity_ts"] = pd.to_datetime(
     errors="coerce"
 )
 
-# Remove exact duplicate rows
+# Remove duplicate activity measures
 
 before = len(activity_clean)
 
@@ -225,7 +219,7 @@ print("\nACTIVITY CLEANING")
 print("Exact duplicate rows removed:", activity_duplicates_removed)
 
 
-# 7. Clean bolus insulin data
+# Clean bolus insulin data
 
 bolus_clean = bolus.copy()
 
@@ -240,8 +234,7 @@ bolus_clean["bolus_dose"] = pd.to_numeric(
     errors="coerce"
 )
 
-# Remove zero-dose records if a non-zero dose
-# is also registered at the same timestamp
+# Remove zero-dose records when an actual insulin dose is registered
 
 zero_rows_removed = 0
 
@@ -281,7 +274,7 @@ print("\nBOLUS CLEANING")
 print("Zero-dose records removed:", zero_rows_removed)
 
 
-# 8. Save cleaned data per participant
+# Save cleaned datasets
 
 print("\nSAVING CLEANED DATA")
 
@@ -304,7 +297,7 @@ save_per_participant(
 )
 
 
-# 9. Display cleaning results
+# Summarize the effect of data cleaning on each dataset
 
 print("\nCLEANING SUMMARY")
 
