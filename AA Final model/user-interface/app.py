@@ -1,8 +1,66 @@
 from datetime import datetime
 import os
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+
+NUTRITION_COLUMNS = [
+    "meal_ts",
+    "meal_type",
+    "meal_tag",
+    "carbs_g",
+    "prot_g",
+    "fat_g",
+    "fibre_g",
+]
+
+
+def find_project_root() -> Path:
+    """Find the project folder containing data/raw/T1D-UOM, or fall back to script parent."""
+    here = Path(__file__).resolve().parent
+    for cand in [here, *here.parents]:
+        if (cand / "data" / "raw" / "T1D-UOM").is_dir():
+            return cand
+    return here.parent
+
+
+def save_meals_to_uom_csv(meals: list[dict], pid: str, raw_dir: Path) -> Path:
+    """Append/deduplicate UI meals into UoMNutrition<pid>.csv while preserving empty strings."""
+    out_path = raw_dir / f"UoMNutrition{pid}.csv"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    new_df = pd.DataFrame(meals)[NUTRITION_COLUMNS].copy()
+    for col in NUTRITION_COLUMNS:
+        new_df[col] = new_df[col].fillna("")
+
+    if out_path.exists():
+        old_df = pd.read_csv(out_path, encoding="utf-8-sig", keep_default_na=False)
+        for col in NUTRITION_COLUMNS:
+            if col not in old_df.columns:
+                old_df[col] = ""
+        old_df = old_df[NUTRITION_COLUMNS]
+        combined = pd.concat([old_df, new_df], ignore_index=True)
+    else:
+        combined = new_df
+
+    combined = combined.drop_duplicates(
+        subset=["meal_ts", "meal_tag", "carbs_g"],
+        keep="last",
+    )
+
+    # Sort chronologically using European DD/MM/YYYY HH:MM timestamps
+    sort_ts = pd.to_datetime(combined["meal_ts"], format="%d/%m/%Y %H:%M", errors="coerce")
+    combined = (
+        combined.assign(_sort_ts=sort_ts)
+        .sort_values("_sort_ts", na_position="last")
+        .drop(columns=["_sort_ts"])
+        .reset_index(drop=True)
+    )
+
+    combined.to_csv(out_path, index=False, encoding="utf-8")
+    return out_path
+
 
 st.title("T1D Running Advisor")
 
@@ -13,6 +71,8 @@ st.write(
 
 # 1. Personal information (only weight needed manually)
 st.header("Personal information")
+
+pid = st.text_input("Patient ID (pid)", value="2301").strip() or "2301"
 
 weight = st.number_input(
     "Weight (kg)",
@@ -49,36 +109,47 @@ with st.form("add_meal_form", clear_on_submit=True):
         meal_dt = datetime.combine(meal_date, meal_time)
         st.session_state["meals"].append({
             "meal_ts": meal_dt.strftime("%d/%m/%Y %H:%M"),
-            "meal_type": "",      # Optional: can be filled or left empty
-            "meal_tag": meal_tag, # Empty string "" if not filled in
+            "meal_type": "",       # Optional; can be filled or left empty
+            "meal_tag": meal_tag,  # Empty string "" if not filled in
             "carbs_g": carbs_g,
-            "prot_g": "",         # Kept empty ("") instead of 0
+            "prot_g": "",          # Kept empty ("") instead of 0
             "fat_g": "",
             "fibre_g": "",
         })
         st.success(f"Added {carbs_g:.0f} g carbs at {meal_dt.strftime('%d/%m/%Y %H:%M')}")
 
-# Show added meals + clear button
+raw_dir = find_project_root() / "data" / "raw" / "T1D-UOM"
+
+# Show added meals + save/clear buttons
 if st.session_state["meals"]:
     meals_df = pd.DataFrame(st.session_state["meals"])
     st.subheader("Logged meals")
     st.dataframe(meals_df[["meal_ts", "meal_tag", "carbs_g"]], use_container_width=True)
 
-    if st.button("Clear meals"):
-        st.session_state["meals"] = []
-        st.rerun()
+    btn_col1, btn_col2 = st.columns(2)
+    with btn_col1:
+        if st.button("Save meals to CSV"):
+            saved_path = save_meals_to_uom_csv(st.session_state["meals"], pid, raw_dir)
+            st.success(f"Saved to {saved_path}")
+    with btn_col2:
+        if st.button("Clear meals"):
+            st.session_state["meals"] = []
+            st.rerun()
 else:
     st.info("No meals added yet.")
 
 # 3. Get running advice
 if st.button("Get running advice"):
     st.subheader("Your information")
+    st.write(f"Patient ID: {pid}")
     st.write(f"Weight: {weight:.1f} kg")
     st.write(f"Logged meals: {len(st.session_state['meals'])}")
 
     if st.session_state["meals"]:
         total_carbs = sum(m["carbs_g"] for m in st.session_state["meals"])
         st.write(f"Total logged carbohydrates: {total_carbs:.0f} g")
+        saved_path = save_meals_to_uom_csv(st.session_state["meals"], pid, raw_dir)
+        st.caption(f"Meals synced to: {saved_path}")
 
     st.subheader("Running advice")
     # Temporary demo output
