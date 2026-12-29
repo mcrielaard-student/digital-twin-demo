@@ -33,7 +33,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Settings
 PATIENT = 2314
 
-data_dir = str(PROJECT_ROOT) +'/data/processed/data_patients/patient' + str(PATIENT)
+# Directories
+def data_dir(patient):
+    return str(PROJECT_ROOT) +'/data/processed/data_patients/patient' + str(patient)
 parameter_dir = str(PROJECT_ROOT) +'/parameters'
 model_dir = str(PROJECT_ROOT) + '/glucose prediction'
 
@@ -98,7 +100,7 @@ def update_store(store, fitted, day_number):
 # Data handling
 def available_days(patient):
     # Day numbers for which both a data and an input file exist, sorted.
-    folder = Path(data_dir)
+    folder = Path((data_dir(patient)))
     days = []
     for f in folder.glob(f'data_patient{patient}_day*.csv'):
         d = int(f.stem.rsplit('day', 1)[1])
@@ -113,8 +115,8 @@ def Ib_from_ub(ub, weight, params_ins):
 
 def load_day(patient, day, weight, Ib_file, params_ins):
     # Load glucose data, model inputs and patient parameters of a single day into a dictionary
-    data = pd.read_csv(str(data_dir) + '/data_patient' + str(patient) + '_day' + str(day) + '.csv')
-    input = pd.read_csv(str(data_dir) + '/input_patient' + str(patient) + '_day' + str(day) + '.csv')
+    data = pd.read_csv(str((data_dir(patient))) + '/data_patient' + str(patient) + '_day' + str(day) + '.csv')
+    input = pd.read_csv(str(data_dir(patient)) + '/input_patient' + str(patient) + '_day' + str(day) + '.csv')
     params = pd.read_csv(str(parameter_dir) + '/parameters_patient' + str(patient) + '.csv')
     
     t_all = data['time'].round().astype(int).values
@@ -245,11 +247,11 @@ def lhs_starting_points(day, p_std, n_points=LHS_N_POINTS, seed=None):
         starts.append(start)
     return starts
 
-def fit_day(day, start, p_std, base):
+def fit_day(patient, day, start, p_std, base):
     # First score 100 LHS points, then run the local optimizer from the five lowest-cost points.
     # The stored daily values are not used as the optimizer's starting point; they remain the
     # reference values used by the running-average update after fitting.
-    seed = PATIENT + int(day['day'])
+    seed = patient + int(day['day'])
     candidates = lhs_starting_points(day, p_std, seed=seed)
     scored = []
     for candidate in candidates:
@@ -413,7 +415,7 @@ def main(patient=PATIENT, days=None, show_plots=False, force=False, verbose=Fals
         start = {k: base[k] for k in ('p1', 'p3', 'Gb', 'Ib')}                     # stored values = start values
 
         G_before, rmse_before = rmse(default_meal_values(day, start), day, base)
-        res = fit_day(day, start, params_std, base)
+        res = fit_day(patient, day, start, params_std, base)
         if verbose:
             print(fit_report(res))
         warn_bounds(res, f'day {d}')
