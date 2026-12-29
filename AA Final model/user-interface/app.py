@@ -25,9 +25,9 @@ def find_project_root() -> Path:
     return here.parent
 
 
-def save_meals_to_uom_csv(meals: list[dict], pid: str, raw_dir: Path) -> Path:
-    """Append/deduplicate UI meals into UoMNutrition<pid>.csv while preserving empty strings."""
-    out_path = raw_dir / f"UoMNutrition{pid}.csv"
+def save_meals_to_uom_csv(meals: list[dict], pid: str, nutrition_dir: Path) -> Path:
+    """Append/deduplicate UI meals into Nutrition data/UoMNutrition<pid>.csv."""
+    out_path = nutrition_dir / f"UoMNutrition{pid}.csv"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     new_df = pd.DataFrame(meals)[NUTRITION_COLUMNS].copy()
@@ -92,7 +92,10 @@ with st.form("add_meal_form", clear_on_submit=True):
     col1, col2 = st.columns(2)
     with col1:
         meal_date = st.date_input("Date", value=datetime.today().date())
-        meal_time = st.time_input("Time", value=datetime.now().time().replace(second=0, microsecond=0))
+        meal_time = st.time_input(
+            "Time",
+            value=datetime.now().time().replace(second=0, microsecond=0),
+        )
     with col2:
         carbs_g = st.number_input(
             "Carbohydrates (g)",
@@ -101,7 +104,10 @@ with st.form("add_meal_form", clear_on_submit=True):
             value=40.0,
             step=1.0,
         )
-        meal_tag = st.text_input("Meal description (optional)", placeholder="e.g. Oatmeal")
+        meal_tag = st.text_input(
+            "Meal description (optional)",
+            placeholder="e.g. Oatmeal",
+        )
 
     submitted = st.form_submit_button("Add meal")
 
@@ -118,7 +124,7 @@ with st.form("add_meal_form", clear_on_submit=True):
         })
         st.success(f"Added {carbs_g:.0f} g carbs at {meal_dt.strftime('%d/%m/%Y %H:%M')}")
 
-raw_dir = find_project_root() / "data" / "raw" / "T1D-UOM"
+nutrition_dir = find_project_root() / "data" / "raw" / "T1D-UOM" / "Nutrition data"
 
 # Show added meals + save/clear buttons
 if st.session_state["meals"]:
@@ -129,8 +135,13 @@ if st.session_state["meals"]:
     btn_col1, btn_col2 = st.columns(2)
     with btn_col1:
         if st.button("Save meals to CSV"):
-            saved_path = save_meals_to_uom_csv(st.session_state["meals"], pid, raw_dir)
-            st.success(f"Saved to {saved_path}")
+            try:
+                saved_path = save_meals_to_uom_csv(st.session_state["meals"], pid, nutrition_dir)
+                resolved_path = saved_path.resolve()
+                st.success(f"Saved to: {resolved_path}")
+                st.caption(f"File exists: {resolved_path.exists()}")
+            except Exception as exc:
+                st.error(f"Save failed: {exc}")
     with btn_col2:
         if st.button("Clear meals"):
             st.session_state["meals"] = []
@@ -148,8 +159,12 @@ if st.button("Get running advice"):
     if st.session_state["meals"]:
         total_carbs = sum(m["carbs_g"] for m in st.session_state["meals"])
         st.write(f"Total logged carbohydrates: {total_carbs:.0f} g")
-        saved_path = save_meals_to_uom_csv(st.session_state["meals"], pid, raw_dir)
-        st.caption(f"Meals synced to: {saved_path}")
+        try:
+            saved_path = save_meals_to_uom_csv(st.session_state["meals"], pid, nutrition_dir)
+            resolved_path = saved_path.resolve()
+            st.caption(f"Meals synced to: {resolved_path}")
+        except Exception as exc:
+            st.error(f"Sync failed: {exc}")
 
     st.subheader("Running advice")
     # Temporary demo output
