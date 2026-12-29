@@ -16,17 +16,23 @@ NUTRITION_COLUMNS = [
 ]
 
 
-def find_project_root() -> Path:
-    """Find the project folder containing data/raw/T1D-UOM, or fall back to script parent."""
+def find_nutrition_dir() -> Path:
+    """Locate the existing Nutrition Data folder under data/raw/T1D-UOM."""
     here = Path(__file__).resolve().parent
-    for cand in [here, *here.parents]:
-        if (cand / "data" / "raw" / "T1D-UOM").is_dir():
+    search_roots = [here, *here.parents]
+    candidates = []
+    for root in search_roots:
+        candidates.append(root / "data" / "raw" / "T1D-UOM" / "Nutrition Data")
+        candidates.append(root / "data" / r"raw\T1D-UOM" / "Nutrition Data")
+
+    for cand in candidates:
+        if cand.is_dir():
             return cand
-    return here.parent
+    return here.parent / "data" / "raw" / "T1D-UOM" / "Nutrition Data"
 
 
 def save_meals_to_uom_csv(meals: list[dict], pid: str, nutrition_dir: Path) -> Path:
-    """Append/deduplicate UI meals into Nutrition data/UoMNutrition<pid>.csv."""
+    """Append/deduplicate UI meals into Nutrition Data/UoMNutrition<pid>.csv."""
     out_path = nutrition_dir / f"UoMNutrition{pid}.csv"
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -124,7 +130,7 @@ with st.form("add_meal_form", clear_on_submit=True):
         })
         st.success(f"Added {carbs_g:.0f} g carbs at {meal_dt.strftime('%d/%m/%Y %H:%M')}")
 
-nutrition_dir = find_project_root() / "data" / "raw" / "T1D-UOM" / "Nutrition data"
+nutrition_dir = find_nutrition_dir()
 
 # Show added meals + save/clear buttons
 if st.session_state["meals"]:
